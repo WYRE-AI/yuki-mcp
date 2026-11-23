@@ -143,7 +143,7 @@ export const CONTACT_TOOLS: ToolDef[] = [
       },
     },
     handler: async (args, creds) => {
-      await ensureDomain(creds);
+      // Pin before ensureDomain so a refused override does not spend a Yuki call.
       const domainID = pinnedDomainId(creds, args, 'domain_id');
       let xml = optionalString(args, 'contact_xml', { max: 100_000 });
       if (!xml) {
@@ -177,6 +177,7 @@ export const CONTACT_TOOLS: ToolDef[] = [
         );
       }
       const safeXml = sanitizeCallerXml(xml, 'Contact');
+      await ensureDomain(creds);
       return yukiSoap(creds, {
         service: 'Contact',
         operation: 'UpdateContact',

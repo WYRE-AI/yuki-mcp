@@ -5,7 +5,7 @@
  */
 import { credentialIdentity } from './auth.js';
 import { dailyCallBudget, maxConcurrency } from './config.js';
-import { DEFAULT_LRU_MAX, lruTouch } from './lru-map.js';
+import { DEFAULT_LRU_MAX, lruTouchPreferIdle } from './lru-map.js';
 import { YukiRateLimitError } from './types.js';
 import type { YukiCredentials } from './types.js';
 
@@ -16,6 +16,23 @@ interface DayBucket {
 }
 
 const buckets = new Map<string, DayBucket>();
+
+/** Overridable in tests so we can exercise the real budget LRU without filling 50k slots. */
+let budgetLruMax = DEFAULT_LRU_MAX;
+
+/** Test-only. Pass `undefined` to restore the production 50k cap. */
+export function setBudgetLruMaxForTests(max: number | undefined): void {
+  budgetLruMax = max === undefined ? DEFAULT_LRU_MAX : max;
+}
+
+/** Idle buckets (no spend, nothing in flight) may be evicted under the LRU cap. */
+function isIdleBucket(b: DayBucket): boolean {
+  return b.used === 0 && b.inFlight === 0;
+}
+
+function touchBudget(id: string, b: DayBucket): void {
+  lruTouchPreferIdle(buckets, id, b, isIdleBucket, budgetLruMax);
+}
 
 function utcDayKey(now: Date): string {
   return now.toISOString().slice(0, 10);
@@ -33,7 +50,7 @@ function bucketFor(creds: YukiCredentials, now: Date): DayBucket {
   if (!b || b.dayKey !== dayKey) {
     b = { dayKey, used: 0, inFlight: 0 };
   }
-  lruTouch(buckets, id, b, DEFAULT_LRU_MAX);
+  touchBudget(id, b);
   return b;
 }
 
@@ -82,13 +99,13 @@ export function acquireCallSlot(creds: YukiCredentials, now = new Date()): void 
   }
   b.used += 1;
   b.inFlight += 1;
-  lruTouch(buckets, credentialIdentity(creds), b, DEFAULT_LRU_MAX);
+  touchBudget(credentialIdentity(creds), b);
 }
 
 export function releaseCallSlot(creds: YukiCredentials, now = new Date()): void {
   const b = bucketFor(creds, now);
   b.inFlight = Math.max(0, b.inFlight - 1);
-  lruTouch(buckets, credentialIdentity(creds), b, DEFAULT_LRU_MAX);
+  touchBudget(credentialIdentity(creds), b);
 }
 
 /** Test-only. */

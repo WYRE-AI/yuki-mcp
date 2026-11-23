@@ -1,15 +1,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { acquireCallSlot, budgetMapSize, resetBudgets } from '../budget.js';
+import {
+  acquireCallSlot,
+  budgetMapSize,
+  budgetSnapshot,
+  resetBudgets,
+  setBudgetLruMaxForTests,
+} from '../budget.js';
 import { runWithCredentials, yukiSoap } from '../client.js';
 import { maxUpstreamBytes } from '../config.js';
 import { resolveHttpConfig, startHttpServer } from '../http.js';
-import { DEFAULT_LRU_MAX, lruTouch } from '../lru-map.js';
+import { DEFAULT_LRU_MAX, lruTouch, lruTouchPreferIdle } from '../lru-map.js';
 import { buildSoapEnvelope, RawXml, sanitizeCallerXml } from '../xml.js';
 import { resetSessionCache, sessionCacheSize, setCachedSession, getCachedSession } from '../session.js';
 import { resetToolsets, buildToolset } from '../tools/index.js';
 import { parseToolTiers } from '../config.js';
 import { ArgumentError } from '../types.js';
-import { MAX_UPLOAD_BYTES, validateUpload } from '../upload.js';
+import { MAX_UPLOAD_BYTES, sanitizeUploadFileName, validateUpload } from '../upload.js';
 import {
   CREDS,
   FAKE_ACCESS_KEY,
@@ -30,6 +36,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   resetSessionCache();
   resetBudgets();
+  setBudgetLruMaxForTests(undefined);
   resetToolsets();
   delete process.env.YUKI_MAX_UPSTREAM_BYTES;
 });
@@ -66,6 +73,28 @@ describe('C1 sanitizeCallerXml breakout', () => {
     expect(() => sanitizeCallerXml('<?php echo 1?><Contact/>', 'Contact')).toThrow(/processing instruction/i);
   });
 
+  it('C1a: refuses duplicate same-name roots for Contact / SalesInvoices / Journal', () => {
+    expect(() => sanitizeCallerXml('<Contact/><Contact><Evil/></Contact>', 'Contact')).toThrow(/duplicate|exactly one/i);
+    expect(() =>
+      sanitizeCallerXml('<SalesInvoices/><SalesInvoices><Evil/></SalesInvoices>', 'SalesInvoices')
+    ).toThrow(/duplicate|exactly one/i);
+    expect(() => sanitizeCallerXml('<Journal/><Journal><Evil/></Journal>', 'Journal')).toThrow(/duplicate|exactly one/i);
+  });
+
+  it('C1a: refuses prefixed / foreign-namespace roots for Contact / SalesInvoices / Journal', () => {
+    expect(() => sanitizeCallerXml('<x:Contact xmlns:x="urn:evil"/>', 'Contact')).toThrow(/unprefixed|prefixed|foreign/i);
+    expect(() => sanitizeCallerXml('<ns:SalesInvoices xmlns:ns="urn:evil"/>', 'SalesInvoices')).toThrow(
+      /unprefixed|prefixed|foreign/i
+    );
+    expect(() => sanitizeCallerXml('<j:Journal xmlns:j="urn:evil"/>', 'Journal')).toThrow(/unprefixed|prefixed|foreign/i);
+  });
+
+  it('decodes numeric character references once (no &#60; → &amp;#60;)', () => {
+    const safe = sanitizeCallerXml('<Contact><FullName>A &#60; B &#x3e; C</FullName></Contact>', 'Contact');
+    expect(safe).toMatch(/A &lt; B &gt; C/);
+    expect(safe).not.toContain('&amp;#');
+  });
+
   it('tool handlers refuse breakout for contact / invoice / journal', async () => {
     useEnvCreds();
     mockYuki(defaultAuthRoutes());
@@ -98,6 +127,8 @@ describe('C2 upload validation', () => {
   it('requires strict base64, allowlisted extension+magic, and enforces ~750 KiB cap', () => {
     const pdf = Buffer.from('%PDF-1.4 minimal');
     expect(validateUpload('doc.pdf', pdf.toString('base64')).kind).toBe('pdf');
+    expect(validateUpload('../../a.pdf', pdf.toString('base64')).fileName).toBe('a.pdf');
+    expect(sanitizeUploadFileName('dir\\\\sub/doc.pdf')).toBe('doc.pdf');
 
     expect(() => validateUpload('doc.pdf', '%%%not-base64%%%')).toThrow(/base64/i);
     expect(() => validateUpload('doc.exe', pdf.toString('base64'))).toThrow(/extension|not allowed/i);
@@ -114,9 +145,9 @@ describe('C2 upload validation', () => {
     expect(() => validateUpload('big.pdf', huge.toString('base64'))).toThrow(/750|cap|max/i);
   });
 
-  it('requires folder and pins administration on yuki_upload_document', async () => {
+  it('requires folder and pins administration on yuki_upload_document before any Yuki call', async () => {
     useEnvCreds();
-    mockYuki(defaultAuthRoutes());
+    const { calls } = mockYuki(defaultAuthRoutes());
     const ts = buildToolset(parseToolTiers('read,write'));
     const pdfB64 = Buffer.from('%PDF-1.4 x').toString('base64');
     const missingFolder = await runWithCredentials(CREDS, () =>
@@ -135,13 +166,15 @@ describe('C2 upload validation', () => {
     );
     expect(wrongAdmin.isError).toBe(true);
     expect(textOf(wrongAdmin)).toMatch(/administration/i);
+    // Pin/validation failures must not hit Yuki (no Authenticate / SetCurrentDomain).
+    expect(calls).toHaveLength(0);
   });
 });
 
 describe('C3 credential pinning', () => {
-  it('refuses cross-administration overrides on admin/write tools', async () => {
+  it('refuses cross-administration overrides on admin/write tools before Yuki calls', async () => {
     useEnvCreds();
-    mockYuki(defaultAuthRoutes());
+    const { calls } = mockYuki(defaultAuthRoutes());
     const ts = buildToolset(parseToolTiers('read,write,admin'));
     const res = await runWithCredentials(CREDS, () =>
       ts.dispatch('yuki_post_journal_entry', {
@@ -163,6 +196,16 @@ describe('C3 credential pinning', () => {
     );
     expect(domain.isError).toBe(true);
     expect(textOf(domain)).toMatch(/domain/i);
+
+    const contactPin = await runWithCredentials(CREDS, () =>
+      ts.dispatch('yuki_update_contact', {
+        contact_xml: '<Contact><FullName>x</FullName></Contact>',
+        domain_id: '11111111-2222-3333-4444-555555555555',
+      })
+    );
+    expect(contactPin.isError).toBe(true);
+    expect(textOf(contactPin)).toMatch(/domain/i);
+    expect(calls).toHaveLength(0);
   });
 });
 
@@ -175,21 +218,61 @@ describe('C4 LRU caps', () => {
     expect([...m.keys()]).toEqual(['k2', 'k3', 'k4']);
   });
 
-  it('failed-auth identities still create budget entries that are capped', () => {
+  it('budget LRU prefers idle entries and does not reset active spend under pressure', () => {
+    type B = { used: number; inFlight: number };
+    const m = new Map<string, B>();
+    const idle = (b: B) => b.used === 0 && b.inFlight === 0;
+    lruTouchPreferIdle(m, 'active', { used: 5, inFlight: 0 }, idle, 2);
+    lruTouchPreferIdle(m, 'idle-a', { used: 0, inFlight: 0 }, idle, 2);
+    lruTouchPreferIdle(m, 'idle-b', { used: 0, inFlight: 0 }, idle, 2);
+    // Cap is 2: idle-a should go; active spend must remain.
+    expect(m.has('active')).toBe(true);
+    expect(m.get('active')?.used).toBe(5);
+    expect(m.size).toBe(2);
+    expect(m.has('idle-a')).toBe(false);
+    expect(m.has('idle-b')).toBe(true);
+
+    // All busy: allow temporary overshoot rather than resetting counters.
+    const busy = new Map<string, B>();
+    lruTouchPreferIdle(busy, 'a', { used: 1, inFlight: 0 }, idle, 2);
+    lruTouchPreferIdle(busy, 'b', { used: 2, inFlight: 0 }, idle, 2);
+    lruTouchPreferIdle(busy, 'c', { used: 3, inFlight: 0 }, idle, 2);
+    expect(busy.size).toBe(3);
+    expect(busy.get('a')?.used).toBe(1);
+  });
+
+  it('budget map hits a tiny LRU cap via budget.ts (idle evicted, spent kept)', () => {
+    setBudgetLruMaxForTests(3);
     for (let i = 0; i < 3; i++) {
-      const c: YukiCredentials = {
-        accessKey: `${FAKE_ACCESS_KEY}-${i}`,
+      budgetSnapshot({
+        accessKey: `${FAKE_ACCESS_KEY}-idle-${i}`,
         administrationId: FAKE_ADMIN_ID,
         region: 'nl',
-      };
-      acquireCallSlot(c);
+      });
     }
-    expect(budgetMapSize()).toBe(3);
+    const active: YukiCredentials = {
+      accessKey: `${FAKE_ACCESS_KEY}-active-spend`,
+      administrationId: FAKE_ADMIN_ID,
+      region: 'nl',
+    };
+    acquireCallSlot(active);
+    expect(budgetSnapshot(active).used).toBe(1);
+
+    for (let i = 3; i < 8; i++) {
+      budgetSnapshot({
+        accessKey: `${FAKE_ACCESS_KEY}-idle-${i}`,
+        administrationId: FAKE_ADMIN_ID,
+        region: 'nl',
+      });
+    }
+    expect(budgetMapSize()).toBeLessThanOrEqual(3);
+    // Active tenant's local counter must not be reset by idle churn.
+    expect(budgetSnapshot(active).used).toBe(1);
   });
 });
 
 describe('C5 S2S / isolation / redirects / byte cap', () => {
-  it('rejects wrong, stale (−301s) and future-dated (+301s) S2S signatures', async () => {
+  it('rejects wrong secret at a fresh timestamp, stale (−301s) and future-dated (+301s) S2S', async () => {
     process.env.YUKI_TOOL_TIERS = 'read';
     resetToolsets();
     const server = await startHttpServer({
@@ -211,14 +294,18 @@ describe('C5 S2S / isolation / redirects / byte cap', () => {
       'x-yuki-region': 'nl',
     };
     try {
-      const bad = await fetch(`${base}/mcp`, {
+      const now = Math.floor(Date.now() / 1000);
+      // C5a: wrong secret with a fresh timestamp (isolates HMAC, not skew).
+      const wrongSecret = await fetch(`${base}/mcp`, {
         method: 'POST',
-        headers: { ...headers, 'x-gateway-s2s': 't=1,v1=' + 'ab'.repeat(32) },
+        headers: {
+          ...headers,
+          'x-gateway-s2s': s2sHeader('wrong-s2s-secret-not-real-7Hq2Lw9Zr4Kx8Mv3Nb6Pc', now),
+        },
         body,
       });
-      expect(bad.status).toBe(401);
+      expect(wrongSecret.status).toBe(401);
 
-      const now = Math.floor(Date.now() / 1000);
       const stale = await fetch(`${base}/mcp`, {
         method: 'POST',
         headers: { ...headers, 'x-gateway-s2s': s2sHeader(FAKE_S2S_SECRET, now - 301) },

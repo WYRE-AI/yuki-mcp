@@ -122,6 +122,8 @@ const builder = new XMLBuilder({
  * Parse path for sanitizeCallerXml only. DOCTYPE/ENTITY declarations are
  * rejected before this runs; enabling processEntities here decodes standard
  * named refs (&amp; &lt; …) once so the builder can re-escape without doubling.
+ * Numeric character references (&#60; / &#x3c;) are decoded in a second pass
+ * because fast-xml-parser leaves them literal even with processEntities.
  */
 const sanitizeParser = new XMLParser({
   ignoreAttributes: false,
@@ -133,6 +135,33 @@ const sanitizeParser = new XMLParser({
   parseTagValue: false,
   parseAttributeValue: false,
 });
+
+/** Decode numeric character references left behind by the parser. */
+function decodeNumericCharRefs(text: string): string {
+  return text
+    .replace(/&#x([0-9a-fA-F]{1,6});/g, (_m, hex: string) => {
+      const cp = Number.parseInt(hex, 16);
+      if (!Number.isFinite(cp) || cp < 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return _m;
+      return String.fromCodePoint(cp);
+    })
+    .replace(/&#([0-9]{1,7});/g, (_m, dec: string) => {
+      const cp = Number.parseInt(dec, 10);
+      if (!Number.isFinite(cp) || cp < 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return _m;
+      return String.fromCodePoint(cp);
+    });
+}
+
+/** Walk a parsed tree and decode numeric refs in every string leaf / attr. */
+function decodeNumericRefsInTree(node: unknown): unknown {
+  if (typeof node === 'string') return decodeNumericCharRefs(node);
+  if (Array.isArray(node)) return node.map(decodeNumericRefsInTree);
+  if (!node || typeof node !== 'object') return node;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+    out[k] = decodeNumericRefsInTree(v);
+  }
+  return out;
+}
 
 /**
  * Validates caller-supplied XML meant for a SOAP xmlDoc parameter.
@@ -195,15 +224,37 @@ export function sanitizeCallerXml(raw: string, expectedRoot: string): string {
     );
   }
   const rootKey = elementKeys[0];
-  const bare = rootKey.includes(':') ? rootKey.slice(rootKey.indexOf(':') + 1) : rootKey;
-  if (bare !== expectedRoot) {
-    throw new ArgumentError(`XML root must be <${expectedRoot}>, got <${bare}>.`);
+  // Refuse prefixed / foreign-namespace roots (do not strip the prefix and rewrite).
+  if (rootKey.includes(':')) {
+    throw new ArgumentError(
+      `XML root must be an unprefixed <${expectedRoot}>, got <${rootKey}> (prefixed / foreign-namespace roots are not allowed).`
+    );
+  }
+  if (rootKey !== expectedRoot) {
+    throw new ArgumentError(`XML root must be <${expectedRoot}>, got <${rootKey}>.`);
   }
 
+  const rootValue = (parsed as Record<string, unknown>)[rootKey];
+  // Same-name duplicate roots (e.g. <Contact/><Contact>…</Contact>) are merged
+  // into an array by the parser — refuse that as more than one root.
+  if (Array.isArray(rootValue)) {
+    throw new ArgumentError(
+      `XML payload must have exactly one <${expectedRoot}> root (duplicate roots are not allowed).`
+    );
+  }
+
+  const decodedRoot = decodeNumericRefsInTree(rootValue);
+
   // Re-serialize only the accepted root so every value is escaped by the builder.
-  const safe = builder.build({ [bare]: (parsed as Record<string, unknown>)[rootKey] });
-  if (typeof safe !== 'string' || !safe.includes(`<${bare}`)) {
+  const safe = builder.build({ [rootKey]: decodedRoot });
+  if (typeof safe !== 'string' || !safe.includes(`<${rootKey}`)) {
     throw new ArgumentError('XML payload could not be re-serialized safely.');
+  }
+  // Exactly one opening root tag in the re-serialized document.
+  const openRoot = new RegExp(`<${rootKey}(?:\\s|>|/)`, 'g');
+  const opens = safe.match(openRoot);
+  if (!opens || opens.length !== 1) {
+    throw new ArgumentError(`Re-serialized XML must contain exactly one <${expectedRoot}> root.`);
   }
   // Defense in depth: re-serialized form must still not smuggle envelope tags.
   if (/<\/\s*xmlDoc\b/i.test(safe) || /<\s*(\w+:)?Envelope\b/i.test(safe) || /<\s*(\w+:)?Body\b/i.test(safe)) {

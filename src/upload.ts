@@ -72,10 +72,44 @@ export function extensionOf(fileName: string): string {
 }
 
 /**
- * Strictly validates base64, decodes, checks size, and requires extension +
- * magic bytes to agree on an allowlisted type.
+ * Collapse path traversal to a single basename and reject unsafe characters.
+ * `../../a.pdf` → `a.pdf`.
  */
-export function validateUpload(fileName: string, dataBase64: string): { bytes: Buffer; kind: AllowedUploadKind } {
+export function sanitizeUploadFileName(fileName: string): string {
+  const trimmed = fileName.trim();
+  if (!trimmed || trimmed.length > 255) {
+    throw new ArgumentError('file_name must be 1–255 characters.');
+  }
+  if (/[\0\r\n]/.test(trimmed)) {
+    throw new ArgumentError('file_name must not contain control characters.');
+  }
+  const base = trimmed.split(/[/\\]/).pop() ?? '';
+  if (!base || base === '.' || base === '..') {
+    throw new ArgumentError('file_name must be a basename with an allowlisted extension.');
+  }
+  for (let i = 0; i < base.length; i++) {
+    const c = base.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f || '<>:"|?*'.includes(base[i]!)) {
+      throw new ArgumentError('file_name contains forbidden characters.');
+    }
+  }
+  if (!/^[A-Za-z0-9][A-Za-z0-9._ -]*\.[A-Za-z0-9]+$/.test(base)) {
+    throw new ArgumentError(
+      'file_name must be a simple basename (letters/digits/._- /space) with an extension.'
+    );
+  }
+  return base;
+}
+
+/**
+ * Strictly validates base64, decodes, checks size, and requires extension +
+ * magic bytes to agree on an allowlisted type. Returns a sanitized basename.
+ */
+export function validateUpload(
+  fileName: string,
+  dataBase64: string
+): { bytes: Buffer; kind: AllowedUploadKind; fileName: string } {
+  const safeName = sanitizeUploadFileName(fileName);
   const trimmed = dataBase64.replace(/\s+/g, '');
   if (!trimmed || trimmed.length > MAX_UPLOAD_BASE64_CHARS) {
     throw new ArgumentError(
@@ -103,7 +137,7 @@ export function validateUpload(fileName: string, dataBase64: string): { bytes: B
     );
   }
 
-  const ext = extensionOf(fileName);
+  const ext = extensionOf(safeName);
   const kindFromExt = EXT_TO_KIND[ext];
   if (!kindFromExt) {
     throw new ArgumentError(
@@ -116,12 +150,12 @@ export function validateUpload(fileName: string, dataBase64: string): { bytes: B
     if (!startsWith(bytes, [0x50, 0x4b, 0x03, 0x04]) && !startsWith(bytes, [0x50, 0x4b, 0x05, 0x06])) {
       throw new ArgumentError(`file_name suggests ${kindFromExt} but magic bytes are not a ZIP/OOXML container.`);
     }
-    return { bytes, kind: kindFromExt };
+    return { bytes, kind: kindFromExt, fileName: safeName };
   }
   if (kindFromMagic !== kindFromExt) {
     throw new ArgumentError(
       `file_name extension ".${ext}" does not match file magic bytes (detected ${kindFromMagic ?? 'unknown'}).`
     );
   }
-  return { bytes, kind: kindFromExt };
+  return { bytes, kind: kindFromExt, fileName: safeName };
 }

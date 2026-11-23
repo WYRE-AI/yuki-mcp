@@ -332,11 +332,13 @@ export const ARCHIVE_TOOLS: ToolDef[] = [
       },
     },
     handler: async (args, creds) => {
-      await ensureDomain(creds, 'Archive');
-      const fileName = requiredString(args, 'file_name', { max: 255 });
+      // Pin + validate before ensureDomain so refusals do not spend a Yuki call.
+      const administrationID = pinnedAdministrationId(creds, args);
+      const rawName = requiredString(args, 'file_name', { max: 255 });
       const dataBase64 = requiredString(args, 'data_base64', { max: MAX_UPLOAD_BASE64_CHARS });
-      const { bytes } = validateUpload(fileName, dataBase64);
+      const { bytes, fileName } = validateUpload(rawName, dataBase64);
       const folder = requiredInt(args, 'folder', { min: 0, max: 100 });
+      await ensureDomain(creds, 'Archive');
       return yukiSoap(creds, {
         service: 'Archive',
         operation: 'UploadDocumentWithData',
@@ -344,7 +346,7 @@ export const ARCHIVE_TOOLS: ToolDef[] = [
           fileName,
           data: bytes.toString('base64'),
           folder,
-          administrationID: pinnedAdministrationId(creds, args),
+          administrationID,
           currency: optionalString(args, 'currency', { max: 8 }) ?? '',
           amount: optionalNumber(args, 'amount') ?? 0,
           costCategory: optionalString(args, 'cost_category', { max: 64 }) ?? '',
