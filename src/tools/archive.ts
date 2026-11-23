@@ -1,6 +1,7 @@
 import { ensureDomain, yukiSoap } from '../client.js';
-import { ArgumentError } from '../types.js';
-import { optionalDate, optionalInt, optionalNumber, optionalString, requiredString } from '../validate.js';
+import { pinnedAdministrationId } from '../scope.js';
+import { MAX_UPLOAD_BASE64_CHARS, MAX_UPLOAD_BYTES, validateUpload } from '../upload.js';
+import { optionalDate, optionalInt, optionalNumber, optionalString, requiredInt, requiredString } from '../validate.js';
 import { DATE_PROP, MAX_RECORDS, READ_ONLY, WRITE } from './shared.js';
 import type { ToolDef } from './types.js';
 
@@ -295,25 +296,36 @@ export const ARCHIVE_TOOLS: ToolDef[] = [
     tier: 'write',
     tool: {
       name: 'yuki_upload_document',
-      description: 'Upload a document (PDF/image) with metadata into the archive for processing.',
+      description:
+        `Upload a document (PDF/PNG/JPEG/TIFF/XML/CSV/XLSX/DOCX) with metadata into the archive. ` +
+        `Decoded size is capped at ${MAX_UPLOAD_BYTES} bytes (~750 KiB) because the MCP HTTP body cap is 1 MiB. ` +
+        `Administration is pinned to the credential.`,
       annotations: WRITE,
       inputSchema: {
         type: 'object',
         properties: {
-          file_name: { type: 'string', maxLength: 255 },
+          file_name: {
+            type: 'string',
+            maxLength: 255,
+            description: 'Filename with an allowlisted extension (pdf, png, jpg/jpeg, tif/tiff, xml, csv, xlsx, docx).',
+          },
           data_base64: {
             type: 'string',
-            maxLength: 14_000_000,
-            description: 'Base64-encoded file contents (capped ~10 MB decoded).',
+            maxLength: MAX_UPLOAD_BASE64_CHARS,
+            description: `Strict base64 of the file (max ~${MAX_UPLOAD_BYTES} bytes decoded / ${MAX_UPLOAD_BASE64_CHARS} chars).`,
           },
-          folder: { type: 'integer', minimum: 0, maximum: 100 },
+          folder: { type: 'integer', minimum: 0, maximum: 100, description: 'Archive folder id (required).' },
           currency: { type: 'string', maxLength: 8 },
           amount: { type: 'number' },
           cost_category: { type: 'string', maxLength: 64 },
           payment_method: { type: 'string', maxLength: 64 },
           project: { type: 'string', maxLength: 64 },
           remarks: { type: 'string', maxLength: 2000 },
-          administration_id: { type: 'string', maxLength: 64 },
+          administration_id: {
+            type: 'string',
+            maxLength: 64,
+            description: 'Must match the credential administration ID when set; overrides are refused.',
+          },
         },
         required: ['file_name', 'data_base64', 'folder'],
         additionalProperties: false,
@@ -321,21 +333,18 @@ export const ARCHIVE_TOOLS: ToolDef[] = [
     },
     handler: async (args, creds) => {
       await ensureDomain(creds, 'Archive');
-      const data = requiredString(args, 'data_base64', { max: 14_000_000 });
-      // Rough decoded-size check (base64 expands ~4/3)
-      const approxBytes = Math.floor((data.length * 3) / 4);
-      if (approxBytes > 10 * 1024 * 1024) {
-        throw new ArgumentError('Document exceeds the ~10 MB upload cap.');
-      }
+      const fileName = requiredString(args, 'file_name', { max: 255 });
+      const dataBase64 = requiredString(args, 'data_base64', { max: MAX_UPLOAD_BASE64_CHARS });
+      const { bytes } = validateUpload(fileName, dataBase64);
+      const folder = requiredInt(args, 'folder', { min: 0, max: 100 });
       return yukiSoap(creds, {
         service: 'Archive',
         operation: 'UploadDocumentWithData',
         params: {
-          fileName: requiredString(args, 'file_name', { max: 255 }),
-          data,
-          folder: optionalInt(args, 'folder', { min: 0, max: 100 })!,
-          administrationID:
-            optionalString(args, 'administration_id', { max: 64 }) ?? creds.administrationId,
+          fileName,
+          data: bytes.toString('base64'),
+          folder,
+          administrationID: pinnedAdministrationId(creds, args),
           currency: optionalString(args, 'currency', { max: 8 }) ?? '',
           amount: optionalNumber(args, 'amount') ?? 0,
           costCategory: optionalString(args, 'cost_category', { max: 64 }) ?? '',

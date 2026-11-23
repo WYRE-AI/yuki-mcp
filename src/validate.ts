@@ -40,6 +40,12 @@ export function optionalInt(args: Args, key: string, opts: { min: number; max: n
   return n;
 }
 
+export function requiredInt(args: Args, key: string, opts: { min: number; max: number }): number {
+  const v = optionalInt(args, key, opts);
+  if (v === undefined) throw new ArgumentError(`"${key}" is required.`);
+  return v;
+}
+
 export function optionalNumber(args: Args, key: string, opts: { min?: number; max?: number } = {}): number | undefined {
   const v = args[key];
   if (v === undefined || v === null) return undefined;

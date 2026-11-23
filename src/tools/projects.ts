@@ -1,4 +1,5 @@
 import { yukiAdminSoap } from '../client.js';
+import { pinnedCompanyId } from '../scope.js';
 import { optionalDate, optionalInt, optionalNumber, optionalString, requiredDate, requiredString } from '../validate.js';
 import { buildXmlFragment, RawXml } from '../xml.js';
 import { DATE_PROP, READ_ONLY, WRITE } from './shared.js';
@@ -77,7 +78,11 @@ export const PROJECT_TOOLS: ToolDef[] = [
         properties: {
           description: { type: 'string', maxLength: 500 },
           code: { type: 'string', maxLength: 64 },
-          company: { type: 'string', maxLength: 64, description: 'Company/administration GUID.' },
+          company: {
+            type: 'string',
+            maxLength: 64,
+            description: 'Must match the credential administration ID when set; overrides are refused.',
+          },
           manager: { type: 'string', maxLength: 320 },
           contact: { type: 'string', maxLength: 64 },
           notes: { type: 'string', maxLength: 2000 },
@@ -96,7 +101,7 @@ export const PROJECT_TOOLS: ToolDef[] = [
       const fields: Record<string, string | number | boolean | undefined | null> = {
         Description: requiredString(args, 'description', { max: 500 }),
         Code: requiredString(args, 'code', { max: 64 }),
-        Company: optionalString(args, 'company', { max: 64 }) ?? creds.administrationId,
+        Company: pinnedCompanyId(creds, args, 'company'),
         Manager: optionalString(args, 'manager', { max: 320 }),
         Contact: optionalString(args, 'contact', { max: 64 }),
         Notes: optionalString(args, 'notes', { max: 2000 }),

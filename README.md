@@ -81,11 +81,13 @@ Declared source of truth: [`yuki-jev-tiers.json`](yuki-jev-tiers.json).
 
 Ledger-posting tools stay **admin** (stricter than a write classification). Set `YUKI_TOOL_TIERS=read,write,admin` to enable them. Every admin call also requires `"confirm": true`. `X-Conduit-Tool-Tiers` can only **narrow** the configured set.
 
+**Administration / domain scope:** write and admin tools are **pinned** to the credential’s `X-Yuki-Administration-Id` / `X-Yuki-Domain-Id` (or env equivalents). Caller overrides that do not exactly match are refused. The access key’s Yuki permissions remain the outer boundary for read tools that still accept an optional domain/admin argument.
+
 ## Rate limits and size caps
 
-Yuki documents **1,000 SOAP calls/day per domain** (paid add-ons raise this). This server enforces a per-credential daily budget (`YUKI_DAILY_CALL_BUDGET`, default 1000) and concurrency cap (`YUKI_MAX_CONCURRENCY`, default 4). Exhaustion returns a clear budget error; **there are no automatic retries** that would burn quota.
+Yuki documents **1,000 SOAP calls/day per domain** (paid add-ons raise this). This server enforces a per-credential daily budget (`YUKI_DAILY_CALL_BUDGET`, default 1000) and concurrency cap (`YUKI_MAX_CONCURRENCY`, default 4). Exhaustion returns a clear budget error; **there are no automatic retries** that would burn quota. Session and budget maps are LRU-capped at 50k identities.
 
-Document downloads and upstream SOAP bodies are capped (~10 MB via `YUKI_MAX_UPSTREAM_BYTES`). Contact lists use `pageNumber` (100 per page). Other tools expose date ranges / `modifiedAfter` / `numberOfRecords` with sane maxima.
+Upstream SOAP response bodies are capped (~10 MB via `YUKI_MAX_UPSTREAM_BYTES`). **Document uploads** (`yuki_upload_document`) are capped at **~750 KiB decoded** because the MCP HTTP JSON body cap is **1 MiB** — the schema/description match that limit (not 10 MB). Allowlisted types: PDF, PNG, JPEG, TIFF, XML, CSV, XLSX, DOCX (extension + magic bytes). Contact lists use `pageNumber` (100 per page). Other tools expose date ranges / `modifiedAfter` / `numberOfRecords` with sane maxima.
 
 ## Configuration
 

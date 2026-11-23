@@ -1,4 +1,5 @@
 import { yukiAdminSoap, yukiSoap } from '../client.js';
+import { pinnedDomainId } from '../scope.js';
 import { optionalString, requireConfirm, requiredString } from '../validate.js';
 import { ADMIN, CONFIRM_PROP, READ_ONLY } from './shared.js';
 import type { ToolDef } from './types.js';
@@ -58,12 +59,16 @@ export const BACKOFFICE_TOOLS: ToolDef[] = [
     tool: {
       name: 'yuki_update_domain_functions',
       description:
-        '⚠ HIGH-IMPACT: Change backoffice roles/functions (user permissions) of a domain. Requires confirm:true and YUKI_TOOL_TIERS including admin.',
+        '⚠ HIGH-IMPACT: Change backoffice roles/functions (user permissions) of a domain. Domain is pinned to the credential. Requires confirm:true and YUKI_TOOL_TIERS including admin.',
       annotations: ADMIN,
       inputSchema: {
         type: 'object',
         properties: {
-          domain: { type: 'string', maxLength: 64 },
+          domain: {
+            type: 'string',
+            maxLength: 64,
+            description: 'Must match the credential domain ID when set; overrides are refused.',
+          },
           domain_function: {
             type: 'string',
             maxLength: 64,
@@ -82,7 +87,7 @@ export const BACKOFFICE_TOOLS: ToolDef[] = [
         service: 'Domains',
         operation: 'UpdateDomainFunctions',
         params: {
-          domain: optionalString(args, 'domain', { max: 64 }) ?? creds.domainId ?? creds.administrationId,
+          domain: pinnedDomainId(creds, args, 'domain'),
           domainFunction: requiredString(args, 'domain_function', { max: 64 }),
           login: requiredString(args, 'login', { max: 320 }),
         },

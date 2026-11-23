@@ -1,9 +1,11 @@
 /**
  * Per-credential daily SOAP call budget and concurrency cap.
  * Yuki documents 1,000 calls/day per domain; we never auto-retry on limit.
+ * Buckets (including failed-auth identities) are LRU-capped at 50k.
  */
 import { credentialIdentity } from './auth.js';
 import { dailyCallBudget, maxConcurrency } from './config.js';
+import { DEFAULT_LRU_MAX, lruTouch } from './lru-map.js';
 import { YukiRateLimitError } from './types.js';
 import type { YukiCredentials } from './types.js';
 
@@ -30,8 +32,8 @@ function bucketFor(creds: YukiCredentials, now: Date): DayBucket {
   let b = buckets.get(id);
   if (!b || b.dayKey !== dayKey) {
     b = { dayKey, used: 0, inFlight: 0 };
-    buckets.set(id, b);
   }
+  lruTouch(buckets, id, b, DEFAULT_LRU_MAX);
   return b;
 }
 
@@ -80,14 +82,21 @@ export function acquireCallSlot(creds: YukiCredentials, now = new Date()): void 
   }
   b.used += 1;
   b.inFlight += 1;
+  lruTouch(buckets, credentialIdentity(creds), b, DEFAULT_LRU_MAX);
 }
 
 export function releaseCallSlot(creds: YukiCredentials, now = new Date()): void {
   const b = bucketFor(creds, now);
   b.inFlight = Math.max(0, b.inFlight - 1);
+  lruTouch(buckets, credentialIdentity(creds), b, DEFAULT_LRU_MAX);
 }
 
 /** Test-only. */
 export function resetBudgets(): void {
   buckets.clear();
+}
+
+/** Test-only. */
+export function budgetMapSize(): number {
+  return buckets.size;
 }

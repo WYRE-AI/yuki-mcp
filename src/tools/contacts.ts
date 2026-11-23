@@ -1,11 +1,13 @@
 import { ensureDomain, yukiSoap } from '../client.js';
+import { pinnedDomainId } from '../scope.js';
 import { ArgumentError } from '../types.js';
 import { optionalDate, optionalInt, optionalString } from '../validate.js';
-import { buildXmlFragment, RawXml } from '../xml.js';
+import { buildXmlFragment, RawXml, sanitizeCallerXml } from '../xml.js';
 import { DATE_PROP, MAX_PAGE_NUMBER, READ_ONLY, WRITE } from './shared.js';
 import type { ToolDef } from './types.js';
 
-function domainId(creds: { domainId?: string; administrationId: string }, args: Record<string, unknown>): string {
+/** Read tools may still select a domain within the key's reach; write tools are pinned. */
+function readDomainId(creds: { domainId?: string; administrationId: string }, args: Record<string, unknown>): string {
   const fromArgs = optionalString(args, 'domain_id', { max: 64 });
   return fromArgs || creds.domainId || creds.administrationId;
 }
@@ -46,7 +48,7 @@ export const CONTACT_TOOLS: ToolDef[] = [
         service: 'Contact',
         operation: 'SearchContacts',
         params: {
-          domainID: domainId(creds, args),
+          domainID: readDomainId(creds, args),
           searchOption: optionalString(args, 'search_option', { max: 64 }) ?? '',
           searchValue: optionalString(args, 'search_value', { max: 500 }) ?? '',
           sortOrder: optionalString(args, 'sort_order', { max: 64 }) ?? '',
@@ -89,7 +91,7 @@ export const CONTACT_TOOLS: ToolDef[] = [
         service: 'Contact',
         operation: 'GetSuppliersAndCustomers',
         params: {
-          domainID: domainId(creds, args),
+          domainID: readDomainId(creds, args),
           searchOption: optionalString(args, 'search_option', { max: 64 }) ?? '',
           searchValue: optionalString(args, 'search_value', { max: 500 }) ?? '',
           sortOrder: optionalString(args, 'sort_order', { max: 64 }) ?? '',
@@ -105,17 +107,22 @@ export const CONTACT_TOOLS: ToolDef[] = [
     tier: 'write',
     tool: {
       name: 'yuki_update_contact',
-      description: 'Create or update a contact (name, address, VAT, bank account, type).',
+      description:
+        'Create or update a contact (name, address, VAT, bank account, type). Domain is pinned to the credential.',
       annotations: WRITE,
       inputSchema: {
         type: 'object',
         properties: {
-          domain_id: { type: 'string', maxLength: 64 },
+          domain_id: {
+            type: 'string',
+            maxLength: 64,
+            description: 'Must match the credential domain ID when set; overrides are refused.',
+          },
           contact_xml: {
             type: 'string',
             maxLength: 100_000,
             description:
-              'Full Contact XML payload (Contact root). Prefer contact fields below for simple updates; contact_xml wins when set.',
+              'Full Contact XML payload (single <Contact> root). Parsed, validated, and re-serialized before send. Prefer contact fields below for simple updates; contact_xml wins when set.',
           },
           id: { type: 'string', maxLength: 64, description: 'Existing contact GUID (empty to create).' },
           type: { type: 'integer', description: 'Contact type code (0=person, etc.).' },
@@ -137,6 +144,7 @@ export const CONTACT_TOOLS: ToolDef[] = [
     },
     handler: async (args, creds) => {
       await ensureDomain(creds);
+      const domainID = pinnedDomainId(creds, args, 'domain_id');
       let xml = optionalString(args, 'contact_xml', { max: 100_000 });
       if (!xml) {
         const fullName =
@@ -168,16 +176,13 @@ export const CONTACT_TOOLS: ToolDef[] = [
           { xmlns: 'urn:xmlns:http://www.theyukicompany.com:contact' }
         );
       }
-      // Basic sanity: reject DOCTYPE in caller XML
-      if (/<!DOCTYPE/i.test(xml) || /<!ENTITY/i.test(xml)) {
-        throw new ArgumentError('contact_xml must not contain DOCTYPE or ENTITY declarations.');
-      }
+      const safeXml = sanitizeCallerXml(xml, 'Contact');
       return yukiSoap(creds, {
         service: 'Contact',
         operation: 'UpdateContact',
         params: {
-          domainID: domainId(creds, args),
-          xmlDoc: new RawXml(xml),
+          domainID,
+          xmlDoc: new RawXml(safeXml),
         },
       });
     },

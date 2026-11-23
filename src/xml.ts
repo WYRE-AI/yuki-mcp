@@ -2,7 +2,8 @@
  * Minimal SOAP 1.1 envelope builder (all scalar values escaped) and a
  * hardened XML parser (entity expansion + DTDs disabled — no XXE).
  */
-import { XMLParser } from 'fast-xml-parser';
+import { XMLBuilder, XMLParser, XMLValidator } from 'fast-xml-parser';
+import { ArgumentError } from './types.js';
 
 export const YUKI_NS = 'http://www.theyukicompany.com/';
 export const SOAP_NS = 'http://schemas.xmlsoap.org/soap/envelope/';
@@ -107,6 +108,108 @@ export function parseXml(text: string): unknown {
     throw new Error('XML with DOCTYPE or ENTITY declarations is not allowed.');
   }
   return parser.parse(text);
+}
+
+const builder = new XMLBuilder({
+  ignoreAttributes: false,
+  attributeNamePrefix: '@_',
+  format: false,
+  suppressEmptyNode: false,
+  suppressBooleanAttributes: false,
+});
+
+/**
+ * Parse path for sanitizeCallerXml only. DOCTYPE/ENTITY declarations are
+ * rejected before this runs; enabling processEntities here decodes standard
+ * named refs (&amp; &lt; …) once so the builder can re-escape without doubling.
+ */
+const sanitizeParser = new XMLParser({
+  ignoreAttributes: false,
+  attributeNamePrefix: '@_',
+  processEntities: true,
+  htmlEntities: false,
+  allowBooleanAttributes: false,
+  trimValues: true,
+  parseTagValue: false,
+  parseAttributeValue: false,
+});
+
+/**
+ * Validates caller-supplied XML meant for a SOAP xmlDoc parameter.
+ * Accepts only a single well-formed document whose root local name is
+ * `expectedRoot`, rejects DOCTYPE/ENTITY/PI/comments and SOAP breakout
+ * markers, then re-serializes so every text/attr value is escaped.
+ */
+export function sanitizeCallerXml(raw: string, expectedRoot: string): string {
+  if (!/^[A-Za-z_][\w.-]*$/.test(expectedRoot)) {
+    throw new ArgumentError(`Invalid expected XML root "${expectedRoot}".`);
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) throw new ArgumentError('XML payload is empty.');
+  if (trimmed.length > 500_000) throw new ArgumentError('XML payload is too large.');
+
+  if (/<!DOCTYPE/i.test(trimmed) || /<!ENTITY/i.test(trimmed)) {
+    throw new ArgumentError('XML must not contain DOCTYPE or ENTITY declarations.');
+  }
+  if (/<!--/.test(trimmed)) {
+    throw new ArgumentError('XML must not contain comments.');
+  }
+  // Reject processing instructions other than an optional XML declaration.
+  if (/<\?(?!xml(\s|>))/i.test(trimmed)) {
+    throw new ArgumentError('XML must not contain processing instructions.');
+  }
+  // Breakout / envelope smuggling markers (case-insensitive).
+  if (
+    /<\/\s*xmlDoc\b/i.test(trimmed) ||
+    /<\s*xmlDoc\b/i.test(trimmed) ||
+    /<\s*(\w+:)?Envelope\b/i.test(trimmed) ||
+    /<\s*(\w+:)?Body\b/i.test(trimmed) ||
+    /<\s*(\w+:)?Header\b/i.test(trimmed) ||
+    /<\s*(\w+:)?Fault\b/i.test(trimmed)
+  ) {
+    throw new ArgumentError('XML payload must not contain SOAP envelope elements or xmlDoc markers.');
+  }
+
+  const valid = XMLValidator.validate(trimmed, { allowBooleanAttributes: false });
+  if (valid !== true) {
+    const msg = typeof valid === 'object' && valid && 'err' in valid ? String((valid as { err: { msg?: string } }).err?.msg) : 'invalid';
+    throw new ArgumentError(`XML payload is not well-formed (${msg}).`);
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = sanitizeParser.parse(trimmed);
+  } catch (err) {
+    throw new ArgumentError(`XML payload could not be parsed: ${(err as Error).message}`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new ArgumentError('XML payload must be a single element document.');
+  }
+
+  const elementKeys = Object.keys(parsed as object).filter(
+    (k) => !k.startsWith('@_') && !k.startsWith('?') && k !== '#text'
+  );
+  if (elementKeys.length !== 1) {
+    throw new ArgumentError(
+      `XML payload must have exactly one root element named ${expectedRoot} (found ${elementKeys.length}).`
+    );
+  }
+  const rootKey = elementKeys[0];
+  const bare = rootKey.includes(':') ? rootKey.slice(rootKey.indexOf(':') + 1) : rootKey;
+  if (bare !== expectedRoot) {
+    throw new ArgumentError(`XML root must be <${expectedRoot}>, got <${bare}>.`);
+  }
+
+  // Re-serialize only the accepted root so every value is escaped by the builder.
+  const safe = builder.build({ [bare]: (parsed as Record<string, unknown>)[rootKey] });
+  if (typeof safe !== 'string' || !safe.includes(`<${bare}`)) {
+    throw new ArgumentError('XML payload could not be re-serialized safely.');
+  }
+  // Defense in depth: re-serialized form must still not smuggle envelope tags.
+  if (/<\/\s*xmlDoc\b/i.test(safe) || /<\s*(\w+:)?Envelope\b/i.test(safe) || /<\s*(\w+:)?Body\b/i.test(safe)) {
+    throw new ArgumentError('Re-serialized XML failed the SOAP breakout check.');
+  }
+  return safe;
 }
 
 /** Walks a parsed SOAP response looking for a Fault or the *Result node. */

@@ -83,8 +83,13 @@ function redactBearer(text: string): string {
 /** Pattern-based redaction plus exact removal of any secrets known for this request. */
 export function redactText(text: string, knownSecrets: readonly (string | undefined)[] = []): string {
   let out = text;
-  for (const secret of knownSecrets) {
-    if (secret && secret.length >= 4) out = out.split(secret).join(REDACTED);
+  // Longest-first so a secret that is a prefix of another cannot leave a remnant.
+  const secrets = knownSecrets
+    .filter((s): s is string => typeof s === 'string' && s.length >= 4)
+    .slice()
+    .sort((a, b) => b.length - a.length);
+  for (const secret of secrets) {
+    out = out.split(secret).join(REDACTED);
   }
   return redactBearer(out);
 }

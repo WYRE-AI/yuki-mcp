@@ -1,0 +1,302 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { acquireCallSlot, budgetMapSize, resetBudgets } from '../budget.js';
+import { runWithCredentials, yukiSoap } from '../client.js';
+import { maxUpstreamBytes } from '../config.js';
+import { resolveHttpConfig, startHttpServer } from '../http.js';
+import { DEFAULT_LRU_MAX, lruTouch } from '../lru-map.js';
+import { buildSoapEnvelope, RawXml, sanitizeCallerXml } from '../xml.js';
+import { resetSessionCache, sessionCacheSize, setCachedSession, getCachedSession } from '../session.js';
+import { resetToolsets, buildToolset } from '../tools/index.js';
+import { parseToolTiers } from '../config.js';
+import { ArgumentError } from '../types.js';
+import { MAX_UPLOAD_BYTES, validateUpload } from '../upload.js';
+import {
+  CREDS,
+  FAKE_ACCESS_KEY,
+  FAKE_ADMIN_ID,
+  FAKE_S2S_SECRET,
+  FAKE_SESSION_ID,
+  defaultAuthRoutes,
+  mockYuki,
+  routeSoap,
+  s2sHeader,
+  soapOk,
+  textOf,
+  useEnvCreds,
+} from './helpers.js';
+import type { YukiCredentials } from '../types.js';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  resetSessionCache();
+  resetBudgets();
+  resetToolsets();
+  delete process.env.YUKI_MAX_UPSTREAM_BYTES;
+});
+
+describe('C1 sanitizeCallerXml breakout', () => {
+  const breakout = '<Contact/></xmlDoc><domainID>EVIL</domainID><xmlDoc>';
+
+  it('rejects SOAP/xmlDoc breakout payloads', () => {
+    expect(() => sanitizeCallerXml(breakout, 'Contact')).toThrow(ArgumentError);
+    expect(() => sanitizeCallerXml(breakout, 'Contact')).toThrow(/xmlDoc|SOAP|well-formed|root/i);
+  });
+
+  it('accepts a single Contact root and re-serializes escaped text', () => {
+    const safe = sanitizeCallerXml(
+      '<Contact xmlns="urn:x"><FullName>A &amp; B&lt;C&gt;</FullName></Contact>',
+      'Contact'
+    );
+    expect(safe).toContain('<Contact');
+    expect(safe).toMatch(/A &amp; B&lt;C&gt;/);
+    expect(safe).not.toContain('</xmlDoc>');
+    const env = buildSoapEnvelope('UpdateContact', {
+      sessionID: FAKE_SESSION_ID,
+      domainID: FAKE_ADMIN_ID,
+      xmlDoc: new RawXml(safe),
+    });
+    expect(env.match(/<domainID>/g)).toHaveLength(1);
+    expect(env).not.toContain('EVIL');
+  });
+
+  it('rejects wrong root / DOCTYPE / comments / PI', () => {
+    expect(() => sanitizeCallerXml('<Journal/>', 'Contact')).toThrow(/root/);
+    expect(() => sanitizeCallerXml('<!DOCTYPE foo [<!ENTITY x "y">]><Contact/>', 'Contact')).toThrow(/DOCTYPE|ENTITY/);
+    expect(() => sanitizeCallerXml('<Contact><!--hi--></Contact>', 'Contact')).toThrow(/comment/i);
+    expect(() => sanitizeCallerXml('<?php echo 1?><Contact/>', 'Contact')).toThrow(/processing instruction/i);
+  });
+
+  it('tool handlers refuse breakout for contact / invoice / journal', async () => {
+    useEnvCreds();
+    mockYuki(defaultAuthRoutes());
+    const ts = buildToolset(parseToolTiers('read,write,admin'));
+
+    const contact = await runWithCredentials(CREDS, () =>
+      ts.dispatch('yuki_update_contact', { contact_xml: breakout })
+    );
+    expect(contact.isError).toBe(true);
+    expect(textOf(contact)).toMatch(/Error:/);
+    expect(textOf(contact)).not.toContain('EVIL');
+
+    const invoiceBreak = '<SalesInvoices/></xmlDoc><administrationId>EVIL</administrationId><xmlDoc>';
+    const invoice = await runWithCredentials(CREDS, () =>
+      ts.dispatch('yuki_create_sales_invoice', { invoice_xml: invoiceBreak, confirm: true })
+    );
+    expect(invoice.isError).toBe(true);
+    expect(textOf(invoice)).not.toContain('EVIL');
+
+    const journalBreak = '<Journal/></xmlDoc><administrationID>EVIL</administrationID><xmlDoc>';
+    const journal = await runWithCredentials(CREDS, () =>
+      ts.dispatch('yuki_post_journal_entry', { journal_xml: journalBreak, confirm: true })
+    );
+    expect(journal.isError).toBe(true);
+    expect(textOf(journal)).not.toContain('EVIL');
+  });
+});
+
+describe('C2 upload validation', () => {
+  it('requires strict base64, allowlisted extension+magic, and enforces ~750 KiB cap', () => {
+    const pdf = Buffer.from('%PDF-1.4 minimal');
+    expect(validateUpload('doc.pdf', pdf.toString('base64')).kind).toBe('pdf');
+
+    expect(() => validateUpload('doc.pdf', '%%%not-base64%%%')).toThrow(/base64/i);
+    expect(() => validateUpload('doc.exe', pdf.toString('base64'))).toThrow(/extension|not allowed/i);
+    expect(() => validateUpload('doc.pdf', Buffer.from([0xff, 0xd8, 0xff, 0x00]).toString('base64'))).toThrow(
+      /magic|match/i
+    );
+
+    const huge = Buffer.alloc(MAX_UPLOAD_BYTES + 1, 0x25); // '%' so it looks pdf-ish but size fails first after decode
+    // Make it valid PDF magic then oversize
+    huge[0] = 0x25;
+    huge[1] = 0x50;
+    huge[2] = 0x44;
+    huge[3] = 0x46;
+    expect(() => validateUpload('big.pdf', huge.toString('base64'))).toThrow(/750|cap|max/i);
+  });
+
+  it('requires folder and pins administration on yuki_upload_document', async () => {
+    useEnvCreds();
+    mockYuki(defaultAuthRoutes());
+    const ts = buildToolset(parseToolTiers('read,write'));
+    const pdfB64 = Buffer.from('%PDF-1.4 x').toString('base64');
+    const missingFolder = await runWithCredentials(CREDS, () =>
+      ts.dispatch('yuki_upload_document', { file_name: 'a.pdf', data_base64: pdfB64 })
+    );
+    expect(missingFolder.isError).toBe(true);
+    expect(textOf(missingFolder)).toMatch(/folder/i);
+
+    const wrongAdmin = await runWithCredentials(CREDS, () =>
+      ts.dispatch('yuki_upload_document', {
+        file_name: 'a.pdf',
+        data_base64: pdfB64,
+        folder: 1,
+        administration_id: 'other-admin-id-ffffffffffffffffffffffff',
+      })
+    );
+    expect(wrongAdmin.isError).toBe(true);
+    expect(textOf(wrongAdmin)).toMatch(/administration/i);
+  });
+});
+
+describe('C3 credential pinning', () => {
+  it('refuses cross-administration overrides on admin/write tools', async () => {
+    useEnvCreds();
+    mockYuki(defaultAuthRoutes());
+    const ts = buildToolset(parseToolTiers('read,write,admin'));
+    const res = await runWithCredentials(CREDS, () =>
+      ts.dispatch('yuki_post_journal_entry', {
+        journal_xml: '<Journal><DocumentSubject>x</DocumentSubject></Journal>',
+        administration_id: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+        confirm: true,
+      })
+    );
+    expect(res.isError).toBe(true);
+    expect(textOf(res)).toMatch(/administration/i);
+
+    const domain = await runWithCredentials({ ...CREDS, domainId: FAKE_ADMIN_ID }, () =>
+      ts.dispatch('yuki_update_domain_functions', {
+        domain: '11111111-2222-3333-4444-555555555555',
+        domain_function: 'BOAccountManager',
+        login: 'a@b.c',
+        confirm: true,
+      })
+    );
+    expect(domain.isError).toBe(true);
+    expect(textOf(domain)).toMatch(/domain/i);
+  });
+});
+
+describe('C4 LRU caps', () => {
+  it('evicts oldest entries when over the LRU max (webfleet-style 50k cap)', () => {
+    expect(DEFAULT_LRU_MAX).toBe(50_000);
+    const m = new Map<string, number>();
+    for (let i = 0; i < 5; i++) lruTouch(m, `k${i}`, i, 3);
+    expect(m.size).toBe(3);
+    expect([...m.keys()]).toEqual(['k2', 'k3', 'k4']);
+  });
+
+  it('failed-auth identities still create budget entries that are capped', () => {
+    for (let i = 0; i < 3; i++) {
+      const c: YukiCredentials = {
+        accessKey: `${FAKE_ACCESS_KEY}-${i}`,
+        administrationId: FAKE_ADMIN_ID,
+        region: 'nl',
+      };
+      acquireCallSlot(c);
+    }
+    expect(budgetMapSize()).toBe(3);
+  });
+});
+
+describe('C5 S2S / isolation / redirects / byte cap', () => {
+  it('rejects wrong, stale (−301s) and future-dated (+301s) S2S signatures', async () => {
+    process.env.YUKI_TOOL_TIERS = 'read';
+    resetToolsets();
+    const server = await startHttpServer({
+      s2sSecret: FAKE_S2S_SECRET,
+      host: '127.0.0.1',
+      port: 0,
+      authMode: 'gateway',
+      allowedHosts: null,
+    });
+    const addr = server.address();
+    if (!addr || typeof addr === 'string') throw new Error('no addr');
+    const base = `http://127.0.0.1:${addr.port}`;
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
+    const headers = {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+      'x-yuki-access-key': FAKE_ACCESS_KEY,
+      'x-yuki-administration-id': FAKE_ADMIN_ID,
+      'x-yuki-region': 'nl',
+    };
+    try {
+      const bad = await fetch(`${base}/mcp`, {
+        method: 'POST',
+        headers: { ...headers, 'x-gateway-s2s': 't=1,v1=' + 'ab'.repeat(32) },
+        body,
+      });
+      expect(bad.status).toBe(401);
+
+      const now = Math.floor(Date.now() / 1000);
+      const stale = await fetch(`${base}/mcp`, {
+        method: 'POST',
+        headers: { ...headers, 'x-gateway-s2s': s2sHeader(FAKE_S2S_SECRET, now - 301) },
+        body,
+      });
+      expect(stale.status).toBe(401);
+
+      const future = await fetch(`${base}/mcp`, {
+        method: 'POST',
+        headers: { ...headers, 'x-gateway-s2s': s2sHeader(FAKE_S2S_SECRET, now + 301) },
+        body,
+      });
+      expect(future.status).toBe(401);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('isolates sessions across access keys and administrations', async () => {
+    useEnvCreds();
+    mockYuki([
+      routeSoap('Accounting', 'Authenticate', (call) => {
+        if (call.body?.includes(`${FAKE_ACCESS_KEY}-B`)) return soapOk('Authenticate', 'session-B-not-real-xxxxxx');
+        return soapOk('Authenticate', FAKE_SESSION_ID);
+      }),
+      routeSoap('Accounting', 'Administrations', () => soapOk('Administrations', '<ok/>')),
+    ]);
+
+    const a: YukiCredentials = { ...CREDS };
+    const b: YukiCredentials = { ...CREDS, accessKey: `${FAKE_ACCESS_KEY}-B` };
+    const aAltAdmin: YukiCredentials = { ...CREDS, administrationId: 'alt-admin-id-aaaaaaaaaaaaaaaaaaaaaaaa' };
+
+    await yukiSoap(a, { service: 'Accounting', operation: 'Administrations', params: {} });
+    await yukiSoap(b, { service: 'Accounting', operation: 'Administrations', params: {} });
+    expect(getCachedSession(a)).toBe(FAKE_SESSION_ID);
+    expect(getCachedSession(b)).toBe('session-B-not-real-xxxxxx');
+    expect(getCachedSession(a)).not.toBe(getCachedSession(b));
+
+    expect(getCachedSession(aAltAdmin)).toBeUndefined();
+    setCachedSession(a, FAKE_SESSION_ID);
+    expect(getCachedSession(aAltAdmin)).toBeUndefined();
+    expect(sessionCacheSize()).toBeGreaterThanOrEqual(2);
+  });
+
+  it('does not follow redirects', async () => {
+    useEnvCreds();
+    mockYuki([
+      routeSoap('Accounting', 'Authenticate', () => soapOk('Authenticate', FAKE_SESSION_ID)),
+      routeSoap('Accounting', 'Administrations', () => new Response(null, { status: 302, headers: { Location: 'http://169.254.169.254/' } })),
+    ]);
+    await expect(yukiSoap(CREDS, { service: 'Accounting', operation: 'Administrations', params: {} })).rejects.toThrow(
+      /redirect/i
+    );
+  });
+
+  it('enforces upstream response byte cap', async () => {
+    process.env.YUKI_MAX_UPSTREAM_BYTES = '1024';
+    useEnvCreds();
+    expect(maxUpstreamBytes()).toBe(1024);
+    mockYuki([
+      routeSoap('Accounting', 'Authenticate', () => soapOk('Authenticate', FAKE_SESSION_ID)),
+      routeSoap('Accounting', 'Administrations', () => {
+        const big =
+          `<?xml version="1.0"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body>` +
+          `<AdministrationsResponse xmlns="http://www.theyukicompany.com/"><AdministrationsResult>` +
+          'x'.repeat(2048) +
+          `</AdministrationsResult></AdministrationsResponse></soap:Body></soap:Envelope>`;
+        return new Response(big, { status: 200, headers: { 'Content-Type': 'text/xml' } });
+      }),
+    ]);
+    await expect(yukiSoap(CREDS, { service: 'Accounting', operation: 'Administrations', params: {} })).rejects.toThrow(
+      /exceeded|bytes/i
+    );
+  });
+});
+
+describe('resolveHttpConfig still refuses placeholders', () => {
+  it('keeps fail-closed S2S startup', () => {
+    expect(() => resolveHttpConfig({ AUTH_MODE: 'gateway', CONDUIT_S2S_SECRET: 'changeme' })).toThrow(/placeholder/);
+  });
+});

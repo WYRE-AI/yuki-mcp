@@ -1,7 +1,7 @@
 import { yukiAdminSoap, yukiSoap } from '../client.js';
-import { ArgumentError } from '../types.js';
+import { pinnedAdministrationId } from '../scope.js';
 import { optionalNumber, optionalString, requireConfirm, requiredString } from '../validate.js';
-import { RawXml } from '../xml.js';
+import { RawXml, sanitizeCallerXml } from '../xml.js';
 import { ADMIN, CONFIRM_PROP } from './shared.js';
 import type { ToolDef } from './types.js';
 
@@ -11,7 +11,7 @@ export const ADMIN_TOOLS: ToolDef[] = [
     tool: {
       name: 'yuki_create_sales_invoice',
       description:
-        '⚠ HIGH-IMPACT: Create sales invoices in an administration from an XML payload; posts to the books. Requires confirm:true and YUKI_TOOL_TIERS including admin.',
+        '⚠ HIGH-IMPACT: Create sales invoices in an administration from an XML payload; posts to the books. Administration is pinned to the credential. Requires confirm:true and YUKI_TOOL_TIERS including admin.',
       annotations: ADMIN,
       inputSchema: {
         type: 'object',
@@ -19,9 +19,14 @@ export const ADMIN_TOOLS: ToolDef[] = [
           invoice_xml: {
             type: 'string',
             maxLength: 500_000,
-            description: 'SalesInvoices XML document (SalesInvoices root). Validated live against ProcessSalesInvoices XSD by Yuki.',
+            description:
+              'SalesInvoices XML document (single <SalesInvoices> root). Parsed, validated, and re-serialized before send.',
           },
-          administration_id: { type: 'string', maxLength: 64 },
+          administration_id: {
+            type: 'string',
+            maxLength: 64,
+            description: 'Must match the credential administration ID when set; overrides are refused.',
+          },
           ...CONFIRM_PROP,
         },
         required: ['invoice_xml', 'confirm'],
@@ -30,19 +35,16 @@ export const ADMIN_TOOLS: ToolDef[] = [
     },
     handler: async (args, creds) => {
       requireConfirm(args);
-      const xml = requiredString(args, 'invoice_xml', { max: 500_000 });
-      if (/<!DOCTYPE/i.test(xml) || /<!ENTITY/i.test(xml)) {
-        throw new ArgumentError('invoice_xml must not contain DOCTYPE or ENTITY declarations.');
-      }
-      // WSDL: ProcessSalesInvoices (plural). Postman collection title said ProcessSalesInvoice.
+      const administrationId = pinnedAdministrationId(creds, args);
+      const safeXml = sanitizeCallerXml(requiredString(args, 'invoice_xml', { max: 500_000 }), 'SalesInvoices');
       return yukiAdminSoap(creds, {
         service: 'Sales',
         operation: 'ProcessSalesInvoices',
         administrationParam: 'administrationId',
         params: {
           sessionId: '',
-          administrationId: optionalString(args, 'administration_id', { max: 64 }) ?? creds.administrationId,
-          xmlDoc: new RawXml(xml),
+          administrationId,
+          xmlDoc: new RawXml(safeXml),
         },
       });
     },
@@ -52,7 +54,7 @@ export const ADMIN_TOOLS: ToolDef[] = [
     tool: {
       name: 'yuki_post_journal_entry',
       description:
-        '⚠ HIGH-IMPACT: Create a general journal entry (memoriaal) that posts to the ledger. Requires confirm:true and YUKI_TOOL_TIERS including admin.',
+        '⚠ HIGH-IMPACT: Create a general journal entry (memoriaal) that posts to the ledger. Administration is pinned to the credential. Requires confirm:true and YUKI_TOOL_TIERS including admin.',
       annotations: ADMIN,
       inputSchema: {
         type: 'object',
@@ -60,9 +62,14 @@ export const ADMIN_TOOLS: ToolDef[] = [
           journal_xml: {
             type: 'string',
             maxLength: 500_000,
-            description: 'Journal XML document (Journal root with JournalEntry lines).',
+            description:
+              'Journal XML document (single <Journal> root with JournalEntry lines). Parsed, validated, and re-serialized before send.',
           },
-          administration_id: { type: 'string', maxLength: 64 },
+          administration_id: {
+            type: 'string',
+            maxLength: 64,
+            description: 'Must match the credential administration ID when set; overrides are refused.',
+          },
           ...CONFIRM_PROP,
         },
         required: ['journal_xml', 'confirm'],
@@ -71,16 +78,14 @@ export const ADMIN_TOOLS: ToolDef[] = [
     },
     handler: async (args, creds) => {
       requireConfirm(args);
-      const xml = requiredString(args, 'journal_xml', { max: 500_000 });
-      if (/<!DOCTYPE/i.test(xml) || /<!ENTITY/i.test(xml)) {
-        throw new ArgumentError('journal_xml must not contain DOCTYPE or ENTITY declarations.');
-      }
+      const administrationID = pinnedAdministrationId(creds, args);
+      const safeXml = sanitizeCallerXml(requiredString(args, 'journal_xml', { max: 500_000 }), 'Journal');
       return yukiAdminSoap(creds, {
         service: 'Accounting',
         operation: 'ProcessJournal',
         params: {
-          administrationID: optionalString(args, 'administration_id', { max: 64 }) ?? creds.administrationId,
-          xmlDoc: new RawXml(xml),
+          administrationID,
+          xmlDoc: new RawXml(safeXml),
         },
       });
     },
@@ -90,7 +95,7 @@ export const ADMIN_TOOLS: ToolDef[] = [
     tool: {
       name: 'yuki_import_petty_cash',
       description:
-        '⚠ HIGH-IMPACT: Import petty cash statement lines or a full cash statement, posting to the cash ledger. Requires confirm:true and YUKI_TOOL_TIERS including admin.',
+        '⚠ HIGH-IMPACT: Import petty cash statement lines or a full cash statement, posting to the cash ledger. Administration is pinned to the credential. Requires confirm:true and YUKI_TOOL_TIERS including admin.',
       annotations: ADMIN,
       inputSchema: {
         type: 'object',
@@ -118,7 +123,11 @@ export const ADMIN_TOOLS: ToolDef[] = [
           amount: { type: 'number' },
           project_code: { type: 'string', maxLength: 64 },
           project_name: { type: 'string', maxLength: 200 },
-          administration_id: { type: 'string', maxLength: 64 },
+          administration_id: {
+            type: 'string',
+            maxLength: 64,
+            description: 'Must match the credential administration ID when set; overrides are refused.',
+          },
           ...CONFIRM_PROP,
         },
         required: ['confirm'],
@@ -166,7 +175,7 @@ export const ADMIN_TOOLS: ToolDef[] = [
         service: 'Pettycash',
         operation: 'ImportStatement',
         params: {
-          administrationID: optionalString(args, 'administration_id', { max: 64 }) ?? creds.administrationId,
+          administrationID: pinnedAdministrationId(creds, args),
           statementText: requiredString(args, 'statement_text', { max: 200_000 }),
         },
       });
