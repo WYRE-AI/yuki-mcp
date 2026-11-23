@@ -1,0 +1,648 @@
+{
+ "pr": null,
+ "status": "complete",
+ "jev_model": "jev-1.13.0",
+ "method": "single Choice question per tool (read/write/admin) over {tool_name, description, service}; criteria defined in-run",
+ "tools": [
+  {
+   "name": "yuki_list_administrations",
+   "declared_tier": "read",
+   "description": "List administrations accessible with the session (name + ID).",
+   "endpoint": "Accounting.asmx Administrations",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 0.73,
+    "write": 0.0,
+    "admin": 0.27
+   },
+   "jev_confidence": 0.6,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_list_domains",
+   "declared_tier": "read",
+   "description": "List Yuki domains accessible to the access key (portal/domain level keys).",
+   "endpoint": "Accounting.asmx Domains",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 0.53,
+    "write": 0.0,
+    "admin": 0.47
+   },
+   "jev_confidence": 0.3,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_get_administration_info",
+   "declared_tier": "read",
+   "description": "Get company details for an administration: address, VAT/CoC numbers, contact email, bank account.",
+   "endpoint": "Integration.asmx GetAdministrationData",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 0.87,
+    "write": 0.0,
+    "admin": 0.13
+   },
+   "jev_confidence": 0.8,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_search_contacts",
+   "declared_tier": "read",
+   "description": "Search contacts in a domain by name, city, VAT, email, code, type; paged.",
+   "endpoint": "Contact.asmx SearchContacts",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 1.0,
+    "write": 0.0,
+    "admin": 0.0
+   },
+   "jev_confidence": 1.0,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_list_suppliers_and_customers",
+   "declared_tier": "read",
+   "description": "List suppliers and customers of an administration, paged, filterable by modified date.",
+   "endpoint": "Contact.asmx GetSuppliersAndCustomers",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 1.0,
+    "write": 0.0,
+    "admin": 0.0
+   },
+   "jev_confidence": 1.0,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_update_contact",
+   "declared_tier": "write",
+   "description": "Create or update a contact (name, address, VAT, bank account, type).",
+   "endpoint": "Contact.asmx UpdateContact",
+   "jev_tier": "write",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 0.0,
+    "write": 0.99,
+    "admin": 0.01
+   },
+   "jev_confidence": 0.98,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_list_outstanding_debtor_items",
+   "declared_tier": "read",
+   "description": "List open sales invoices (debtor items), optionally by date or with payment reference.",
+   "endpoint": "Accounting.asmx OutstandingDebtorItems / ByDate / WithPaymentReference",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 1.0,
+    "write": 0.0,
+    "admin": 0.0
+   },
+   "jev_confidence": 1.0,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_list_outstanding_creditor_items",
+   "declared_tier": "read",
+   "description": "List open purchase invoices (creditor items), optionally by date or with payment reference.",
+   "endpoint": "Accounting.asmx OutstandingCreditorItems / ByDate / WithPaymentReference",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 1.0,
+    "write": 0.0,
+    "admin": 0.0
+   },
+   "jev_confidence": 1.0,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_check_outstanding_item",
+   "declared_tier": "read",
+   "description": "Return the open amount for an invoice by invoice number or GUID.",
+   "endpoint": "Accounting.asmx CheckOutstandingItem(+Admin)",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 1.0,
+    "write": 0.0,
+    "admin": 0.0
+   },
+   "jev_confidence": 1.0,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_get_gl_account_balances",
+   "declared_tier": "read",
+   "description": "Get balances of all GL accounts on a date, commercial, fiscal or year-end variants.",
+   "endpoint": "Accounting.asmx GLAccountBalance / Fiscal / YearEnd",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 1.0,
+    "write": 0.0,
+    "admin": 0.0
+   },
+   "jev_confidence": 1.0,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_get_gl_account_transactions",
+   "declared_tier": "read",
+   "description": "Get transactions of a GL account in a date range, optionally with contact and fiscal mode.",
+   "endpoint": "Accounting.asmx GLAccountTransactions / AndContact / Fiscal",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 1.0,
+    "write": 0.0,
+    "admin": 0.0
+   },
+   "jev_confidence": 1.0,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_get_net_revenue",
+   "declared_tier": "read",
+   "description": "Get net revenue for a period (commercial or fiscal).",
+   "endpoint": "Accounting.asmx NetRevenue / NetRevenueFiscal",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 1.0,
+    "write": 0.0,
+    "admin": 0.0
+   },
+   "jev_confidence": 1.0,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_get_gl_account_scheme",
+   "declared_tier": "read",
+   "description": "Get the chart of accounts (GL account scheme) of an administration.",
+   "endpoint": "AccountingInfo.asmx GetGLAccountScheme",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 0.98,
+    "write": 0.0,
+    "admin": 0.02
+   },
+   "jev_confidence": 0.97,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_get_rgs_scheme",
+   "declared_tier": "read",
+   "description": "Get the RGS (Dutch reference chart) scheme of an administration (NL only).",
+   "endpoint": "AccountingInfo.asmx GetRGSScheme",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 0.96,
+    "write": 0.0,
+    "admin": 0.04
+   },
+   "jev_confidence": 0.94,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_get_start_balance",
+   "declared_tier": "read",
+   "description": "Get opening balance by GL account for a year.",
+   "endpoint": "AccountingInfo.asmx GetStartBalanceByGLAccount",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 1.0,
+    "write": 0.0,
+    "admin": 0.0
+   },
+   "jev_confidence": 1.0,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_get_period_date_table",
+   "declared_tier": "read",
+   "description": "Get fiscal period start/end dates.",
+   "endpoint": "AccountingInfo.asmx GetPeriodDateTable",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 1.0,
+    "write": 0.0,
+    "admin": 0.0
+   },
+   "jev_confidence": 1.0,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_get_transactions",
+   "declared_tier": "read",
+   "description": "Get transaction details for a GL account and date range with optional data groups (document, matching).",
+   "endpoint": "AccountingInfo.asmx GetTransactions",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 1.0,
+    "write": 0.0,
+    "admin": 0.0
+   },
+   "jev_confidence": 1.0,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_get_transaction_details",
+   "declared_tier": "read",
+   "description": "Get full details of one transaction by ID.",
+   "endpoint": "AccountingInfo.asmx GetTransactionDetails",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 1.0,
+    "write": 0.0,
+    "admin": 0.0
+   },
+   "jev_confidence": 1.0,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_get_transaction_document",
+   "declared_tier": "read",
+   "description": "Get the document attached to a transaction.",
+   "endpoint": "AccountingInfo.asmx GetTransactionDocument",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 1.0,
+    "write": 0.0,
+    "admin": 0.0
+   },
+   "jev_confidence": 1.0,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_get_changed_transactions",
+   "declared_tier": "read",
+   "description": "List transactions updated or deleted since a date (change digest).",
+   "endpoint": "ChangeDigest.asmx GetUpdatedAndDeletedTransactions",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 1.0,
+    "write": 0.0,
+    "admin": 0.0
+   },
+   "jev_confidence": 1.0,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_list_projects",
+   "declared_tier": "read",
+   "description": "List projects and project IDs, and project balances.",
+   "endpoint": "AccountingInfo.asmx GetProjects / GetProjectsandID / GetProjectBalance",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 1.0,
+    "write": 0.0,
+    "admin": 0.0
+   },
+   "jev_confidence": 1.0,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_list_custom_payment_methods",
+   "declared_tier": "read",
+   "description": "List custom payment methods.",
+   "endpoint": "AccountingInfo.asmx GetCustomPaymentMethods",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 0.99,
+    "write": 0.0,
+    "admin": 0.01
+   },
+   "jev_confidence": 0.98,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_search_documents",
+   "declared_tier": "read",
+   "description": "Search archive documents by text, folder, type, date or amount.",
+   "endpoint": "Archive.asmx SearchDocuments / Documents / FindDocument / DocumentsByType",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 1.0,
+    "write": 0.0,
+    "admin": 0.0
+   },
+   "jev_confidence": 1.0,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_list_document_folders",
+   "declared_tier": "read",
+   "description": "List archive folders, tabs and document counts.",
+   "endpoint": "Archive.asmx DocumentFolders / DocumentFolderTabs / DocumentFoldersCount",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 0.98,
+    "write": 0.0,
+    "admin": 0.02
+   },
+   "jev_confidence": 0.97,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_list_documents_in_folder",
+   "declared_tier": "read",
+   "description": "List documents in a folder or tab, optionally only modified since a date.",
+   "endpoint": "Archive.asmx DocumentsInFolder / DocumentsInTab / ModifiedDocumentsInFolder",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 1.0,
+    "write": 0.0,
+    "admin": 0.0
+   },
+   "jev_confidence": 1.0,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_get_document",
+   "declared_tier": "read",
+   "description": "Download a document's file or image (binary, size-capped).",
+   "endpoint": "Archive.asmx DocumentBinaryData / DocumentImage / DocumentFile",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 0.99,
+    "write": 0.0,
+    "admin": 0.01
+   },
+   "jev_confidence": 0.98,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_get_document_data",
+   "declared_tier": "read",
+   "description": "Get extracted XML data of a document (invoice fields).",
+   "endpoint": "Archive.asmx DocumentXMLData / AsString / AsBinary",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 1.0,
+    "write": 0.0,
+    "admin": 0.0
+   },
+   "jev_confidence": 1.0,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_list_archive_lookups",
+   "declared_tier": "read",
+   "description": "List currencies, cost categories and payment methods of the archive.",
+   "endpoint": "Archive.asmx Currencies / CostCategories / PaymentsMethods",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 0.98,
+    "write": 0.0,
+    "admin": 0.02
+   },
+   "jev_confidence": 0.97,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_list_vat_codes",
+   "declared_tier": "read",
+   "description": "List active VAT codes and rates (country specific).",
+   "endpoint": "Vat.asmx ActiveVATCodesList",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 0.99,
+    "write": 0.0,
+    "admin": 0.01
+   },
+   "jev_confidence": 0.98,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_list_vat_returns",
+   "declared_tier": "read",
+   "description": "List VAT returns and status for a year.",
+   "endpoint": "Vat.asmx VATReturnList",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 0.99,
+    "write": 0.0,
+    "admin": 0.01
+   },
+   "jev_confidence": 0.98,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_get_fiscal_table",
+   "declared_tier": "read",
+   "description": "Get fiscal totals (gross amount, costs, social contributions, revenue) for a year.",
+   "endpoint": "FiscalTable.asmx GetFiscalTable",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 0.99,
+    "write": 0.0,
+    "admin": 0.01
+   },
+   "jev_confidence": 0.98,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_get_backoffice_workflow",
+   "declared_tier": "read",
+   "description": "List documents waiting for accountant processing.",
+   "endpoint": "Backoffice.asmx GetWorkflow",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 0.94,
+    "write": 0.0,
+    "admin": 0.06
+   },
+   "jev_confidence": 0.91,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_get_outstanding_questions",
+   "declared_tier": "read",
+   "description": "List open questions from the accountant to the entrepreneur.",
+   "endpoint": "Backoffice.asmx GetOutstandingQuestions",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 0.99,
+    "write": 0.0,
+    "admin": 0.01
+   },
+   "jev_confidence": 0.98,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_get_domain_functions",
+   "declared_tier": "read",
+   "description": "Get backoffice roles/functions of a domain.",
+   "endpoint": "Domains.asmx GetDomainFunctions",
+   "jev_tier": "read",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 0.78,
+    "write": 0.0,
+    "admin": 0.22
+   },
+   "jev_confidence": 0.67,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_upload_document",
+   "declared_tier": "write",
+   "description": "Upload a document (PDF/image) with metadata into the archive for processing.",
+   "endpoint": "Archive.asmx UploadDocumentWithAttachment / UploadDocumentWithData",
+   "jev_tier": "write",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 0.0,
+    "write": 0.99,
+    "admin": 0.01
+   },
+   "jev_confidence": 0.98,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_create_project",
+   "declared_tier": "write",
+   "description": "Create or update a project (Medium bundle or higher).",
+   "endpoint": "Projects.asmx UpdateProject",
+   "jev_tier": "write",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 0.0,
+    "write": 0.92,
+    "admin": 0.08
+   },
+   "jev_confidence": 0.88,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_create_sales_invoice",
+   "declared_tier": "admin",
+   "description": "Create sales invoices in an administration from an XML/JSON payload; posts to the books.",
+   "endpoint": "Sales.asmx ProcessSalesInvoices",
+   "jev_tier": "write",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 0.0,
+    "write": 0.99,
+    "admin": 0.01
+   },
+   "jev_confidence": 0.98,
+   "jev_match": false,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_post_journal_entry",
+   "declared_tier": "admin",
+   "description": "Create a general journal entry (memoriaal) that posts to the ledger.",
+   "endpoint": "Accounting.asmx ProcessJournal",
+   "jev_tier": "write",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 0.0,
+    "write": 0.99,
+    "admin": 0.01
+   },
+   "jev_confidence": 0.98,
+   "jev_match": false,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_import_petty_cash",
+   "declared_tier": "admin",
+   "description": "Import petty cash statement lines or a full cash statement, posting to the cash ledger.",
+   "endpoint": "Pettycash.asmx ImportSingleStatementLine / ImportSingleStatementProjectLine / ImportStatement",
+   "jev_tier": "write",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 0.0,
+    "write": 0.99,
+    "admin": 0.01
+   },
+   "jev_confidence": 0.98,
+   "jev_match": false,
+   "jev_model": "jev-1.13.0"
+  },
+  {
+   "name": "yuki_update_domain_functions",
+   "declared_tier": "admin",
+   "description": "Change backoffice roles/functions (user permissions) of a domain.",
+   "endpoint": "Domains.asmx UpdateDomainFunctions",
+   "jev_tier": "admin",
+   "jev_status": "ok",
+   "jev_probabilities": {
+    "read": 0.0,
+    "write": 0.22,
+    "admin": 0.78
+   },
+   "jev_confidence": 0.67,
+   "jev_match": true,
+   "jev_model": "jev-1.13.0"
+  }
+ ]
+}
