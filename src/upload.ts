@@ -73,29 +73,44 @@ export function extensionOf(fileName: string): string {
 
 /**
  * Collapse path traversal to a single basename and reject unsafe characters.
- * `../../a.pdf` → `a.pdf`.
+ * `../../a.pdf` → `a.pdf`. Unicode letters (e.g. `ü.pdf`, `é.pdf`) are allowed
+ * for NL/BE filenames; path separators and control chars are not.
  */
 export function sanitizeUploadFileName(fileName: string): string {
   const trimmed = fileName.trim();
   if (!trimmed || trimmed.length > 255) {
     throw new ArgumentError('file_name must be 1–255 characters.');
   }
-  if (/[\0\r\n]/.test(trimmed)) {
-    throw new ArgumentError('file_name must not contain control characters.');
+  for (let i = 0; i < trimmed.length; i++) {
+    const c = trimmed.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f) {
+      throw new ArgumentError('file_name must not contain control characters.');
+    }
   }
   const base = trimmed.split(/[/\\]/).pop() ?? '';
   if (!base || base === '.' || base === '..') {
     throw new ArgumentError('file_name must be a basename with an allowlisted extension.');
   }
   for (let i = 0; i < base.length; i++) {
+    const ch = base[i]!;
     const c = base.charCodeAt(i);
-    if (c < 0x20 || c === 0x7f || '<>:"|?*'.includes(base[i]!)) {
+    if (c < 0x20 || c === 0x7f || '<>:"|?*'.includes(ch)) {
       throw new ArgumentError('file_name contains forbidden characters.');
     }
   }
-  if (!/^[A-Za-z0-9][A-Za-z0-9._ -]*\.[A-Za-z0-9]+$/.test(base)) {
+  const dot = base.lastIndexOf('.');
+  if (dot <= 0 || dot === base.length - 1) {
+    throw new ArgumentError('file_name must include a stem and an extension.');
+  }
+  const stem = base.slice(0, dot);
+  const ext = base.slice(dot + 1);
+  if (!/^[A-Za-z0-9]+$/.test(ext)) {
+    throw new ArgumentError('file_name extension must be alphanumeric.');
+  }
+  // Stem: Unicode letters/digits plus . _ - space (no leading/trailing space).
+  if (!/^[\p{L}\p{N}](?:[\p{L}\p{N}._ -]*[\p{L}\p{N}])?$/u.test(stem) && !/^[\p{L}\p{N}]$/u.test(stem)) {
     throw new ArgumentError(
-      'file_name must be a simple basename (letters/digits/._- /space) with an extension.'
+      'file_name stem must be letters/digits (Unicode allowed) with optional . _ - /space.'
     );
   }
   return base;

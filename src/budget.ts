@@ -1,11 +1,13 @@
 /**
  * Per-credential daily SOAP call budget and concurrency cap.
  * Yuki documents 1,000 calls/day per domain; we never auto-retry on limit.
- * Buckets (including failed-auth identities) are LRU-capped at 50k.
+ * Buckets (including failed-auth identities) are LRU-capped at 50k with a
+ * hard size bound: previous-day buckets are preferred victims; otherwise the
+ * oldest non-in-flight bucket is evicted.
  */
 import { credentialIdentity } from './auth.js';
 import { dailyCallBudget, maxConcurrency } from './config.js';
-import { DEFAULT_LRU_MAX, lruTouchPreferIdle } from './lru-map.js';
+import { DEFAULT_LRU_MAX, lruTouchHardCap } from './lru-map.js';
 import { YukiRateLimitError } from './types.js';
 import type { YukiCredentials } from './types.js';
 
@@ -25,15 +27,6 @@ export function setBudgetLruMaxForTests(max: number | undefined): void {
   budgetLruMax = max === undefined ? DEFAULT_LRU_MAX : max;
 }
 
-/** Idle buckets (no spend, nothing in flight) may be evicted under the LRU cap. */
-function isIdleBucket(b: DayBucket): boolean {
-  return b.used === 0 && b.inFlight === 0;
-}
-
-function touchBudget(id: string, b: DayBucket): void {
-  lruTouchPreferIdle(buckets, id, b, isIdleBucket, budgetLruMax);
-}
-
 function utcDayKey(now: Date): string {
   return now.toISOString().slice(0, 10);
 }
@@ -43,6 +36,16 @@ function secondsUntilUtcMidnight(now: Date): number {
   return Math.max(1, Math.ceil((next - now.getTime()) / 1000));
 }
 
+function touchBudget(id: string, b: DayBucket, today: string): void {
+  lruTouchHardCap(buckets, id, b, {
+    max: budgetLruMax,
+    // Prefer previous-day or zero-spend buckets (nothing in flight).
+    isPreferredVictim: (v) => v.inFlight === 0 && (v.dayKey !== today || v.used === 0),
+    // Hard cap: oldest with nothing in flight (may reset that tenant's local counter).
+    canHardEvict: (v) => v.inFlight === 0,
+  });
+}
+
 function bucketFor(creds: YukiCredentials, now: Date): DayBucket {
   const id = credentialIdentity(creds);
   const dayKey = utcDayKey(now);
@@ -50,7 +53,7 @@ function bucketFor(creds: YukiCredentials, now: Date): DayBucket {
   if (!b || b.dayKey !== dayKey) {
     b = { dayKey, used: 0, inFlight: 0 };
   }
-  touchBudget(id, b);
+  touchBudget(id, b, dayKey);
   return b;
 }
 
@@ -99,13 +102,13 @@ export function acquireCallSlot(creds: YukiCredentials, now = new Date()): void 
   }
   b.used += 1;
   b.inFlight += 1;
-  touchBudget(credentialIdentity(creds), b);
+  touchBudget(credentialIdentity(creds), b, utcDayKey(now));
 }
 
 export function releaseCallSlot(creds: YukiCredentials, now = new Date()): void {
   const b = bucketFor(creds, now);
   b.inFlight = Math.max(0, b.inFlight - 1);
-  touchBudget(credentialIdentity(creds), b);
+  touchBudget(credentialIdentity(creds), b, utcDayKey(now));
 }
 
 /** Test-only. */

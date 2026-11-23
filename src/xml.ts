@@ -120,15 +120,13 @@ const builder = new XMLBuilder({
 
 /**
  * Parse path for sanitizeCallerXml only. DOCTYPE/ENTITY declarations are
- * rejected before this runs; enabling processEntities here decodes standard
- * named refs (&amp; &lt; …) once so the builder can re-escape without doubling.
- * Numeric character references (&#60; / &#x3c;) are decoded in a second pass
- * because fast-xml-parser leaves them literal even with processEntities.
+ * rejected before this runs. processEntities is off so `&amp;#60;` stays as
+ * the five characters after a single decode pass (not `<`).
  */
 const sanitizeParser = new XMLParser({
   ignoreAttributes: false,
   attributeNamePrefix: '@_',
-  processEntities: true,
+  processEntities: false,
   htmlEntities: false,
   allowBooleanAttributes: false,
   trimValues: true,
@@ -136,29 +134,81 @@ const sanitizeParser = new XMLParser({
   parseAttributeValue: false,
 });
 
-/** Decode numeric character references left behind by the parser. */
-function decodeNumericCharRefs(text: string): string {
-  return text
-    .replace(/&#x([0-9a-fA-F]{1,6});/g, (_m, hex: string) => {
-      const cp = Number.parseInt(hex, 16);
-      if (!Number.isFinite(cp) || cp < 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return _m;
-      return String.fromCodePoint(cp);
-    })
-    .replace(/&#([0-9]{1,7});/g, (_m, dec: string) => {
-      const cp = Number.parseInt(dec, 10);
-      if (!Number.isFinite(cp) || cp < 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return _m;
-      return String.fromCodePoint(cp);
-    });
+/** Expected default xmlns per xmlDoc root (absent xmlns is also allowed). */
+export const EXPECTED_ROOT_XMLNS: Readonly<Record<string, string>> = {
+  Contact: 'urn:xmlns:http://www.theyukicompany.com:contact',
+  SalesInvoices: 'urn:xmlns:http://www.theyukicompany.com:salesinvoices',
+  Journal: 'urn:xmlns:http://www.theyukicompany.com:journal',
+};
+
+/** XML 1.0 Char production (minus surrogates). */
+function isXml10Char(cp: number): boolean {
+  return (
+    cp === 0x9 ||
+    cp === 0xa ||
+    cp === 0xd ||
+    (cp >= 0x20 && cp <= 0xd7ff) ||
+    (cp >= 0xe000 && cp <= 0xfffd) ||
+    (cp >= 0x10000 && cp <= 0x10ffff)
+  );
 }
 
-/** Walk a parsed tree and decode numeric refs in every string leaf / attr. */
-function decodeNumericRefsInTree(node: unknown): unknown {
-  if (typeof node === 'string') return decodeNumericCharRefs(node);
-  if (Array.isArray(node)) return node.map(decodeNumericRefsInTree);
+/**
+ * Single-pass decode of XML named + numeric character references.
+ * Does not re-scan replacements, so `&amp;#60;` becomes the text `&#60;`.
+ * Throws on XML-illegal code points (e.g. &#xFFFE;).
+ */
+export function decodeXmlEntitiesOnce(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch !== '&') {
+      out += ch;
+      continue;
+    }
+    const semi = text.indexOf(';', i + 1);
+    if (semi < 0 || semi - i > 12) {
+      out += ch;
+      continue;
+    }
+    const body = text.slice(i + 1, semi);
+    let replacement: string | undefined;
+    if (body === 'amp') replacement = '&';
+    else if (body === 'lt') replacement = '<';
+    else if (body === 'gt') replacement = '>';
+    else if (body === 'quot') replacement = '"';
+    else if (body === 'apos') replacement = "'";
+    else if (/^#x[0-9a-fA-F]{1,6}$/.test(body)) {
+      const cp = Number.parseInt(body.slice(2), 16);
+      if (!isXml10Char(cp)) {
+        throw new ArgumentError(`XML contains an illegal character reference (&${body};).`);
+      }
+      replacement = String.fromCodePoint(cp);
+    } else if (/^#[0-9]{1,7}$/.test(body)) {
+      const cp = Number.parseInt(body.slice(1), 10);
+      if (!isXml10Char(cp)) {
+        throw new ArgumentError(`XML contains an illegal character reference (&${body};).`);
+      }
+      replacement = String.fromCodePoint(cp);
+    }
+    if (replacement === undefined) {
+      out += ch;
+      continue;
+    }
+    out += replacement;
+    i = semi;
+  }
+  return out;
+}
+
+/** Walk a parsed tree and decode entities once in every string leaf / attr. */
+function decodeEntitiesInTree(node: unknown): unknown {
+  if (typeof node === 'string') return decodeXmlEntitiesOnce(node);
+  if (Array.isArray(node)) return node.map(decodeEntitiesInTree);
   if (!node || typeof node !== 'object') return node;
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
-    out[k] = decodeNumericRefsInTree(v);
+    out[k] = decodeEntitiesInTree(v);
   }
   return out;
 }
@@ -243,7 +293,33 @@ export function sanitizeCallerXml(raw: string, expectedRoot: string): string {
     );
   }
 
-  const decodedRoot = decodeNumericRefsInTree(rootValue);
+  // Foreign default xmlns on the root is refused (absent or expected Yuki URN only).
+  const expectedXmlns = EXPECTED_ROOT_XMLNS[expectedRoot];
+  if (rootValue && typeof rootValue === 'object' && !Array.isArray(rootValue)) {
+    const attrs = rootValue as Record<string, unknown>;
+    const xmlns = attrs['@_xmlns'];
+    if (typeof xmlns === 'string' && xmlns.length > 0) {
+      if (!expectedXmlns || xmlns !== expectedXmlns) {
+        throw new ArgumentError(
+          `XML root <${expectedRoot}> xmlns must be absent or "${expectedXmlns ?? '(none)'}" (got "${xmlns}").`
+        );
+      }
+    }
+    // Refuse xmlns:* prefix declarations on the root (foreign-namespace smuggling).
+    for (const k of Object.keys(attrs)) {
+      if (k.startsWith('@_xmlns:')) {
+        throw new ArgumentError(`XML root <${expectedRoot}> must not declare prefixed namespaces.`);
+      }
+    }
+  }
+
+  let decodedRoot: unknown;
+  try {
+    decodedRoot = decodeEntitiesInTree(rootValue);
+  } catch (err) {
+    if (err instanceof ArgumentError) throw err;
+    throw new ArgumentError(`XML payload entity decode failed: ${(err as Error).message}`);
+  }
 
   // Re-serialize only the accepted root so every value is escaped by the builder.
   const safe = builder.build({ [rootKey]: decodedRoot });

@@ -3,14 +3,15 @@ import {
   acquireCallSlot,
   budgetMapSize,
   budgetSnapshot,
+  releaseCallSlot,
   resetBudgets,
   setBudgetLruMaxForTests,
 } from '../budget.js';
 import { runWithCredentials, yukiSoap } from '../client.js';
 import { maxUpstreamBytes } from '../config.js';
 import { resolveHttpConfig, startHttpServer } from '../http.js';
-import { DEFAULT_LRU_MAX, lruTouch, lruTouchPreferIdle } from '../lru-map.js';
-import { buildSoapEnvelope, RawXml, sanitizeCallerXml } from '../xml.js';
+import { DEFAULT_LRU_MAX, lruTouch, lruTouchHardCap } from '../lru-map.js';
+import { buildSoapEnvelope, EXPECTED_ROOT_XMLNS, RawXml, sanitizeCallerXml } from '../xml.js';
 import { resetSessionCache, sessionCacheSize, setCachedSession, getCachedSession } from '../session.js';
 import { resetToolsets, buildToolset } from '../tools/index.js';
 import { parseToolTiers } from '../config.js';
@@ -51,7 +52,7 @@ describe('C1 sanitizeCallerXml breakout', () => {
 
   it('accepts a single Contact root and re-serializes escaped text', () => {
     const safe = sanitizeCallerXml(
-      '<Contact xmlns="urn:x"><FullName>A &amp; B&lt;C&gt;</FullName></Contact>',
+      `<Contact xmlns="${EXPECTED_ROOT_XMLNS.Contact}"><FullName>A &amp; B&lt;C&gt;</FullName></Contact>`,
       'Contact'
     );
     expect(safe).toContain('<Contact');
@@ -89,10 +90,39 @@ describe('C1 sanitizeCallerXml breakout', () => {
     expect(() => sanitizeCallerXml('<j:Journal xmlns:j="urn:evil"/>', 'Journal')).toThrow(/unprefixed|prefixed|foreign/i);
   });
 
-  it('decodes numeric character references once (no &#60; → &amp;#60;)', () => {
+  it('R2: refuses foreign default xmlns on Contact / SalesInvoices / Journal', () => {
+    expect(() => sanitizeCallerXml('<Contact xmlns="urn:evil"><FullName>x</FullName></Contact>', 'Contact')).toThrow(
+      /xmlns/i
+    );
+    expect(() =>
+      sanitizeCallerXml('<SalesInvoices xmlns="urn:evil"><Invoice/></SalesInvoices>', 'SalesInvoices')
+    ).toThrow(/xmlns/i);
+    expect(() => sanitizeCallerXml('<Journal xmlns="urn:evil"><Entry/></Journal>', 'Journal')).toThrow(/xmlns/i);
+
+    // Expected Yuki xmlns (or absent) is accepted.
+    expect(() =>
+      sanitizeCallerXml(`<Contact xmlns="${EXPECTED_ROOT_XMLNS.Contact}"/>`, 'Contact')
+    ).not.toThrow();
+    expect(() =>
+      sanitizeCallerXml(`<SalesInvoices xmlns="${EXPECTED_ROOT_XMLNS.SalesInvoices}"/>`, 'SalesInvoices')
+    ).not.toThrow();
+    expect(() => sanitizeCallerXml(`<Journal xmlns="${EXPECTED_ROOT_XMLNS.Journal}"/>`, 'Journal')).not.toThrow();
+    expect(() => sanitizeCallerXml('<Contact/>', 'Contact')).not.toThrow();
+  });
+
+  it('decodes numeric refs once; does not double-decode &amp;#60;; rejects illegal chars', () => {
     const safe = sanitizeCallerXml('<Contact><FullName>A &#60; B &#x3e; C</FullName></Contact>', 'Contact');
     expect(safe).toMatch(/A &lt; B &gt; C/);
-    expect(safe).not.toContain('&amp;#');
+
+    // `&amp;#60;` is the text characters &#60; — must not become `<`.
+    const literal = sanitizeCallerXml('<Contact><FullName>&amp;#60;</FullName></Contact>', 'Contact');
+    expect(literal).toContain('&amp;#60;');
+    expect(literal).not.toMatch(/<FullName></);
+    expect(literal).not.toMatch(/<FullName>&lt;/);
+
+    expect(() => sanitizeCallerXml('<Contact><FullName>&#xFFFE;</FullName></Contact>', 'Contact')).toThrow(
+      /illegal character/i
+    );
   });
 
   it('tool handlers refuse breakout for contact / invoice / journal', async () => {
@@ -129,6 +159,8 @@ describe('C2 upload validation', () => {
     expect(validateUpload('doc.pdf', pdf.toString('base64')).kind).toBe('pdf');
     expect(validateUpload('../../a.pdf', pdf.toString('base64')).fileName).toBe('a.pdf');
     expect(sanitizeUploadFileName('dir\\\\sub/doc.pdf')).toBe('doc.pdf');
+    expect(validateUpload('ü.pdf', pdf.toString('base64')).fileName).toBe('ü.pdf');
+    expect(sanitizeUploadFileName('factuur-één.pdf')).toBe('factuur-één.pdf');
 
     expect(() => validateUpload('doc.pdf', '%%%not-base64%%%')).toThrow(/base64/i);
     expect(() => validateUpload('doc.exe', pdf.toString('base64'))).toThrow(/extension|not allowed/i);
@@ -218,56 +250,69 @@ describe('C4 LRU caps', () => {
     expect([...m.keys()]).toEqual(['k2', 'k3', 'k4']);
   });
 
-  it('budget LRU prefers idle entries and does not reset active spend under pressure', () => {
-    type B = { used: number; inFlight: number };
+  it('hard-cap LRU prefers previous-day/idle then evicts oldest non-in-flight', () => {
+    type B = { dayKey: string; used: number; inFlight: number };
+    const today = '2026-11-23';
     const m = new Map<string, B>();
-    const idle = (b: B) => b.used === 0 && b.inFlight === 0;
-    lruTouchPreferIdle(m, 'active', { used: 5, inFlight: 0 }, idle, 2);
-    lruTouchPreferIdle(m, 'idle-a', { used: 0, inFlight: 0 }, idle, 2);
-    lruTouchPreferIdle(m, 'idle-b', { used: 0, inFlight: 0 }, idle, 2);
-    // Cap is 2: idle-a should go; active spend must remain.
-    expect(m.has('active')).toBe(true);
-    expect(m.get('active')?.used).toBe(5);
+    const opts = {
+      max: 2,
+      isPreferredVictim: (v: B) => v.inFlight === 0 && (v.dayKey !== today || v.used === 0),
+      canHardEvict: (v: B) => v.inFlight === 0,
+    };
+    lruTouchHardCap(m, 'spent', { dayKey: today, used: 5, inFlight: 0 }, opts);
+    lruTouchHardCap(m, 'stale', { dayKey: '2026-11-22', used: 9, inFlight: 0 }, opts);
+    lruTouchHardCap(m, 'idle', { dayKey: today, used: 0, inFlight: 0 }, opts);
+    // Cap 2: preferred victims (stale) go first; size hard-capped.
     expect(m.size).toBe(2);
-    expect(m.has('idle-a')).toBe(false);
-    expect(m.has('idle-b')).toBe(true);
+    expect(m.has('stale')).toBe(false);
 
-    // All busy: allow temporary overshoot rather than resetting counters.
-    const busy = new Map<string, B>();
-    lruTouchPreferIdle(busy, 'a', { used: 1, inFlight: 0 }, idle, 2);
-    lruTouchPreferIdle(busy, 'b', { used: 2, inFlight: 0 }, idle, 2);
-    lruTouchPreferIdle(busy, 'c', { used: 3, inFlight: 0 }, idle, 2);
-    expect(busy.size).toBe(3);
-    expect(busy.get('a')?.used).toBe(1);
+    // All spent today: hard-evict oldest non-in-flight (no unbounded growth).
+    const spent = new Map<string, B>();
+    for (let i = 0; i < 5; i++) {
+      lruTouchHardCap(spent, `s${i}`, { dayKey: today, used: 1, inFlight: 0 }, { ...opts, max: 3 });
+    }
+    expect(spent.size).toBe(3);
   });
 
-  it('budget map hits a tiny LRU cap via budget.ts (idle evicted, spent kept)', () => {
-    setBudgetLruMaxForTests(3);
-    for (let i = 0; i < 3; i++) {
-      budgetSnapshot({
-        accessKey: `${FAKE_ACCESS_KEY}-idle-${i}`,
+  it('R1: many spent identities keep budget map size <= cap', () => {
+    setBudgetLruMaxForTests(100);
+    for (let i = 0; i < 1000; i++) {
+      const c: YukiCredentials = {
+        accessKey: `${FAKE_ACCESS_KEY}-spend-${i}`,
         administrationId: FAKE_ADMIN_ID,
         region: 'nl',
-      });
+      };
+      // Mimic a completed SOAP call (including failed Authenticate): spend then release.
+      acquireCallSlot(c);
+      releaseCallSlot(c);
     }
-    const active: YukiCredentials = {
-      accessKey: `${FAKE_ACCESS_KEY}-active-spend`,
+    expect(budgetMapSize()).toBeLessThanOrEqual(100);
+  });
+
+  it('previous-day buckets are preferred victims under the hard cap', () => {
+    setBudgetLruMaxForTests(2);
+    const yesterday = new Date();
+    yesterday.setUTCDate(yesterday.getUTCDate() - 1);
+    const oldCred: YukiCredentials = {
+      accessKey: `${FAKE_ACCESS_KEY}-old-day`,
       administrationId: FAKE_ADMIN_ID,
       region: 'nl',
     };
-    acquireCallSlot(active);
-    expect(budgetSnapshot(active).used).toBe(1);
+    acquireCallSlot(oldCred, yesterday);
+    releaseCallSlot(oldCred, yesterday);
+    expect(budgetSnapshot(oldCred, yesterday).used).toBe(1);
 
-    for (let i = 3; i < 8; i++) {
-      budgetSnapshot({
-        accessKey: `${FAKE_ACCESS_KEY}-idle-${i}`,
+    // New day's identities fill the cap; previous-day spend must be evictable.
+    for (let i = 0; i < 5; i++) {
+      const c: YukiCredentials = {
+        accessKey: `${FAKE_ACCESS_KEY}-today-${i}`,
         administrationId: FAKE_ADMIN_ID,
         region: 'nl',
-      });
+      };
+      acquireCallSlot(c);
+      releaseCallSlot(c);
     }
-    expect(budgetMapSize()).toBeLessThanOrEqual(3);
-    // Active tenant's local counter must not be reset by idle churn.
-    expect(budgetSnapshot(active).used).toBe(1);
+    expect(budgetMapSize()).toBeLessThanOrEqual(2);
   });
 });
 
