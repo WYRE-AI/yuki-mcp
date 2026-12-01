@@ -94,6 +94,8 @@ export function buildXmlChildren(fields: Record<string, string | number | boolea
     .join('');
 }
 
+const CDATA_KEY = '#cdata';
+
 const parser = new XMLParser({
   ignoreAttributes: false,
   attributeNamePrefix: '@_',
@@ -104,6 +106,8 @@ const parser = new XMLParser({
   trimValues: true,
   parseTagValue: false,
   parseAttributeValue: false,
+  // Keep CDATA apart so its literal text is not entity-decoded.
+  cdataPropName: CDATA_KEY,
 });
 
 export function parseXml(text: string): unknown {
@@ -138,6 +142,8 @@ const sanitizeParser = new XMLParser({
   trimValues: true,
   parseTagValue: false,
   parseAttributeValue: false,
+  // Keep CDATA apart so its literal text is not entity-decoded.
+  cdataPropName: CDATA_KEY,
 });
 
 /** Expected default xmlns per xmlDoc root (absent xmlns is also allowed). */
@@ -207,16 +213,24 @@ export function decodeXmlEntitiesOnce(text: string): string {
   return out;
 }
 
-/** Walk a parsed tree and decode entities once in every string leaf / attr. */
+/**
+ * Walk a parsed tree and decode entities once in every string leaf / attr.
+ * CDATA sections are kept literal and folded back into the element's text.
+ */
 function decodeEntitiesInTree(node: unknown): unknown {
   if (typeof node === 'string') return decodeXmlEntitiesOnce(node);
   if (Array.isArray(node)) return node.map(decodeEntitiesInTree);
   if (!node || typeof node !== 'object') return node;
   const out: Record<string, unknown> = {};
+  let cdata: string | undefined;
   for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
-    out[k] = decodeEntitiesInTree(v);
+    if (k === CDATA_KEY) cdata = Array.isArray(v) ? v.join('') : String(v ?? '');
+    else out[k] = decodeEntitiesInTree(v);
   }
-  return out;
+  if (cdata === undefined) return out;
+  const text = typeof out['#text'] === 'string' ? (out['#text'] as string) + cdata : cdata;
+  delete out['#text'];
+  return Object.keys(out).length === 0 ? text : { ...out, '#text': text };
 }
 
 /**

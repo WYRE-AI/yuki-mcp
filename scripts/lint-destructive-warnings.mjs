@@ -57,11 +57,13 @@ function* walk(dir) {
 
 /**
  * Scans TS source once, skipping strings and comments. Returns each `{`'s
- * matching `}` and, for every offset, the innermost enclosing `{`.
+ * matching `}`, for every offset the innermost enclosing `{`, and whether the
+ * offset is code (1) or inside a string / comment (0).
  */
 function scanBraces(src) {
   const close = new Map();
   const enclosing = new Int32Array(src.length).fill(-1);
+  const code = new Uint8Array(src.length).fill(1);
   const stack = [];
   let i = 0;
   while (i < src.length) {
@@ -70,21 +72,30 @@ function scanBraces(src) {
     if (ch === '/' && src[i + 1] === '/') {
       const nl = src.indexOf('\n', i);
       const end = nl < 0 ? src.length : nl;
-      for (let j = i; j < end; j++) enclosing[j] = enclosing[i];
+      for (let j = i; j < end; j++) {
+        enclosing[j] = enclosing[i];
+        code[j] = 0;
+      }
       i = end;
       continue;
     }
     if (ch === '/' && src[i + 1] === '*') {
       const endC = src.indexOf('*/', i + 2);
       const end = endC < 0 ? src.length : endC + 2;
-      for (let j = i; j < end; j++) enclosing[j] = enclosing[i];
+      for (let j = i; j < end; j++) {
+        enclosing[j] = enclosing[i];
+        code[j] = 0;
+      }
       i = end;
       continue;
     }
     if (ch === '"' || ch === "'" || ch === '`') {
       let j = i + 1;
       while (j < src.length && src[j] !== ch) j += src[j] === '\\' ? 2 : 1;
-      for (let k = i; k <= j && k < src.length; k++) enclosing[k] = enclosing[i];
+      for (let k = i; k <= j && k < src.length; k++) {
+        enclosing[k] = enclosing[i];
+        code[k] = 0;
+      }
       i = j + 1;
       continue;
     }
@@ -95,7 +106,7 @@ function scanBraces(src) {
     }
     i++;
   }
-  return { close, enclosing };
+  return { close, enclosing, code };
 }
 
 /** Top-level property value text (`key: <value>`) inside the object spanning [open, end]. */
@@ -104,10 +115,10 @@ function topLevelProp(src, scan, open, end, key) {
   re.lastIndex = open + 1;
   let m;
   while ((m = re.exec(src)) !== null && m.index < end) {
-    if (scan.enclosing[m.index] !== open) continue;
+    if (!scan.code[m.index] || scan.enclosing[m.index] !== open) continue;
     let j = m.index + m[0].length;
     while (j < end) {
-      if ((src[j] === ',' || src[j] === '}') && scan.enclosing[j] === open) break;
+      if ((src[j] === ',' || src[j] === '}') && scan.code[j] && scan.enclosing[j] === open) break;
       j++;
     }
     return src.slice(m.index + m[0].length, j);

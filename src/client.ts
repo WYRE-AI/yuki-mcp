@@ -103,7 +103,8 @@ async function postSoap(
   creds: YukiCredentials,
   service: YukiService,
   operation: string,
-  envelope: string
+  envelope: string,
+  sessionId?: string
 ): Promise<string> {
   const host = resolveSoapHost(creds.region);
   const url = asmxUrl(host, service);
@@ -139,7 +140,7 @@ async function postSoap(
 
     const text = await readBoundedText(res, maxUpstreamBytes(), where);
     if (!res.ok) {
-      const secrets = credentialSecrets(creds, getCachedSession(creds));
+      const secrets = credentialSecrets(creds, sessionId ?? getCachedSession(creds));
       const detail = text ? ` ${truncate(redactText(text, secrets), 800)}` : '';
       // A stale cached session surfaces as an auth failure; let yukiSoap
       // re-authenticate once. Never retry Authenticate itself (bad key).
@@ -176,7 +177,7 @@ function isAuthFault(message: string): boolean {
   );
 }
 
-async function authenticate(creds: YukiCredentials): Promise<string> {
+async function authenticate(creds: YukiCredentials, publish = true): Promise<string> {
   const envelope = buildSoapEnvelope('Authenticate', { accessKey: creds.accessKey });
   // Authenticate counts against the daily budget (it is a SOAP call).
   const text = await postSoap(creds, 'Accounting', 'Authenticate', envelope);
@@ -198,19 +199,41 @@ async function authenticate(creds: YukiCredentials): Promise<string> {
   if (!sessionId || sessionId === 'null' || sessionId === 'undefined') {
     throw new YukiAuthError('Yuki Authenticate returned an empty session ID. Check the access key.');
   }
-  setCachedSession(creds, sessionId);
-  logger.debug('Yuki session cached', { identity: credentialIdentity(creds) });
+  if (publish) {
+    setCachedSession(creds, sessionId);
+    logger.debug('Yuki session cached', { identity: credentialIdentity(creds) });
+  }
   return sessionId;
 }
 
-async function ensureSession(creds: YukiCredentials, force = false): Promise<string> {
-  if (!force) {
-    const cached = getCachedSession(creds);
-    if (cached) return cached;
-  } else {
-    invalidateSession(creds);
-  }
-  return authenticate(creds);
+/** In-flight re-authentications (keyed by credential identity) not yet published to the cache. */
+const pendingReauth = new Map<string, Promise<string>>();
+
+async function ensureSession(creds: YukiCredentials): Promise<string> {
+  const pending = pendingReauth.get(credentialIdentity(creds));
+  if (pending) return pending;
+  return getCachedSession(creds) ?? authenticate(creds);
+}
+
+/**
+ * Re-authenticates and, when creds.domainId is set, selects the domain on the
+ * new session before publishing it, so concurrent callers never see a session
+ * without its domain. Concurrent re-auths for the same identity share one run.
+ */
+function reauthenticate(creds: YukiCredentials, service: YukiService): Promise<string> {
+  const id = credentialIdentity(creds);
+  const pending = pendingReauth.get(id);
+  if (pending) return pending;
+  invalidateSession(creds);
+  const run = (async () => {
+    const sessionId = await authenticate(creds, false);
+    if (creds.domainId) await selectDomainOnSession(creds, sessionId, service);
+    setCachedSession(creds, sessionId);
+    logger.debug('Yuki session cached', { identity: id });
+    return sessionId;
+  })().finally(() => pendingReauth.delete(id));
+  pendingReauth.set(id, run);
+  return run;
 }
 
 /**
@@ -220,7 +243,7 @@ async function ensureSession(creds: YukiCredentials, force = false): Promise<str
  */
 async function selectDomainOnSession(creds: YukiCredentials, sessionId: string, service: YukiService): Promise<void> {
   const envelope = buildSoapEnvelope('SetCurrentDomain', { sessionID: sessionId, domainID: creds.domainId });
-  const text = await postSoap(creds, service, 'SetCurrentDomain', envelope);
+  const text = await postSoap(creds, service, 'SetCurrentDomain', envelope, sessionId);
   try {
     extractSoapResult(parseXml(text), 'SetCurrentDomain');
   } catch (err) {
@@ -294,10 +317,7 @@ export async function yukiSoap(creds: YukiCredentials, opts: SoapCallOptions): P
     return result;
   } catch (err) {
     if (err instanceof YukiAuthError && (err as Error & { reauth?: boolean }).reauth) {
-      sessionId = await ensureSession(creds, true);
-      if (creds.domainId && opts.operation !== 'SetCurrentDomain') {
-        await selectDomainOnSession(creds, sessionId, opts.service === 'Archive' ? 'Archive' : 'Contact');
-      }
+      sessionId = await reauthenticate(creds, opts.service === 'Archive' ? 'Archive' : 'Contact');
       return runOnce(sessionId);
     }
     throw err;
