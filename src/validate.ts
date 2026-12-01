@@ -74,7 +74,7 @@ export function optionalObject(args: Args, key: string): Record<string, unknown>
 export function optionalDate(args: Args, key: string): string | undefined {
   const v = optionalString(args, key, { max: 40 });
   if (!v) return undefined;
-  if (!/^\d{4}-\d{2}-\d{2}(T[\d:.+-Z]+)?$/.test(v)) {
+  if (!/^\d{4}-\d{2}-\d{2}(T[\d:.+\-Z]+)?$/.test(v)) {
     throw new ArgumentError(`"${key}" must be YYYY-MM-DD or an ISO-8601 datetime.`);
   }
   return v;

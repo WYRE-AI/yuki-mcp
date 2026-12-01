@@ -1,7 +1,7 @@
 import { yukiAdminSoap } from '../client.js';
 import { pinnedCompanyId } from '../scope.js';
 import { optionalDate, optionalInt, optionalNumber, optionalString, requiredDate, requiredString } from '../validate.js';
-import { buildXmlFragment, RawXml } from '../xml.js';
+import { buildXmlChildren, RawXml } from '../xml.js';
 import { DATE_PROP, READ_ONLY, WRITE } from './shared.js';
 import type { ToolDef } from './types.js';
 
@@ -115,7 +115,7 @@ export const PROJECT_TOOLS: ToolDef[] = [
       return yukiAdminSoap(creds, {
         service: 'Projects',
         operation: 'UpdateProject',
-        params: { project: new RawXml(buildXmlFragment('project', fields)) },
+        params: { project: new RawXml(buildXmlChildren(fields)) },
       });
     },
   },

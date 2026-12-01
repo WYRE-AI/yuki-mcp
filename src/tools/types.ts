@@ -11,4 +11,6 @@ export interface ToolDef {
   tool: Tool;
   /** Receives only the arguments declared in `tool.inputSchema.properties`. Returns a JSON-serializable value; output is redacted and truncated by the dispatcher. */
   handler: (args: ToolArgs, creds: YukiCredentials) => Promise<unknown>;
+  /** Output must be returned whole (e.g. base64 file content): over the cap is an error, never truncated. */
+  noTruncate?: boolean;
 }

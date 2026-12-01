@@ -88,7 +88,17 @@ export function buildToolset(tiers: ReadonlySet<ToolTier>): Toolset {
       const value = await def.handler(pickDeclaredArgs(def.tool, rawArgs), creds);
       logger.info('Tool call succeeded', { tool: name, tier: def.tier, ms: Date.now() - started });
       const secrets = credentialSecrets(creds, getCachedSession(creds));
-      return { content: [{ type: 'text', text: renderSafe(value, maxResponseChars(), secrets) }] };
+      const maxChars = maxResponseChars();
+      if (def.noTruncate) {
+        const text = renderSafe(value, Number.POSITIVE_INFINITY, secrets);
+        if (text.length > maxChars) {
+          return errorResult(
+            `Result is ${text.length} characters, over the ${maxChars}-character response cap (YUKI_MAX_RESPONSE_CHARS); it cannot be returned in full.`
+          );
+        }
+        return { content: [{ type: 'text', text }] };
+      }
+      return { content: [{ type: 'text', text: renderSafe(value, maxChars, secrets) }] };
     } catch (err) {
       const secrets = creds ? credentialSecrets(creds, getCachedSession(creds)) : [];
       const message = renderSafe(describeError(err), 4000, secrets);

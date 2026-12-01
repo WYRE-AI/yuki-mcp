@@ -336,9 +336,9 @@ export const LEDGER_TOOLS: ToolDef[] = [
         service: 'AccountingInfo',
         operation: 'GetTransactions',
         params: {
-          glAccountCode: requiredString(args, 'gl_account_code', { max: 32 }),
-          startDate: requiredDate(args, 'start_date'),
-          endDate: requiredDate(args, 'end_date'),
+          GLAccountCode: requiredString(args, 'gl_account_code', { max: 32 }),
+          StartDate: requiredDate(args, 'start_date'),
+          EndDate: requiredDate(args, 'end_date'),
           financialMode: optionalInt(args, 'financial_mode', { min: 0, max: 10 }) ?? 0,
           dataGroups: optionalString(args, 'data_groups', { max: 200 }) ?? '',
           numberOfRecords: optionalInt(args, 'number_of_records', { min: 1, max: 500 }) ?? 100,

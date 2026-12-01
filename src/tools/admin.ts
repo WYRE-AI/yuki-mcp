@@ -136,6 +136,7 @@ export const ADMIN_TOOLS: ToolDef[] = [
     },
     handler: async (args, creds) => {
       requireConfirm(args);
+      const administrationID = pinnedAdministrationId(creds, args);
       const mode = optionalString(args, 'mode', { max: 20 }) ?? 'statement';
       if (mode === 'line') {
         return yukiSoap(creds, {
@@ -175,7 +176,7 @@ export const ADMIN_TOOLS: ToolDef[] = [
         service: 'Pettycash',
         operation: 'ImportStatement',
         params: {
-          administrationID: pinnedAdministrationId(creds, args),
+          administrationID,
           statementText: requiredString(args, 'statement_text', { max: 200_000 }),
         },
       });

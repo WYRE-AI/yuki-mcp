@@ -68,9 +68,11 @@ export const ARCHIVE_TOOLS: ToolDef[] = [
         params: {
           searchOption: optionalString(args, 'search_option', { max: 64 }) ?? '',
           searchText: optionalString(args, 'search_text', { max: 500 }) ?? '',
-          folderID: optionalString(args, 'folder_id', { max: 64 }) ?? '',
-          tabID: optionalString(args, 'tab_id', { max: 64 }) ?? '',
+          folderID: optionalString(args, 'folder_id', { max: 64 }) ?? '-1',
+          tabID: optionalString(args, 'tab_id', { max: 64 }) ?? '-1',
           ...page,
+          startDate: page.startDate || '0001-01-01',
+          endDate: page.endDate || '0001-01-01',
         },
       });
     },
@@ -227,6 +229,7 @@ export const ARCHIVE_TOOLS: ToolDef[] = [
       }
       return yukiSoap(creds, { service: 'Archive', operation: 'DocumentBinaryData', params: { documentID } });
     },
+    noTruncate: true,
   },
   {
     tier: 'read',

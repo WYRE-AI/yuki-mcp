@@ -155,17 +155,20 @@ export const CONTACT_TOOLS: ToolDef[] = [
         if (!fullName && !optionalString(args, 'code', { max: 64 })) {
           throw new ArgumentError('Provide contact_xml or at least full_name / name fields or code.');
         }
+        const contactType = optionalInt(args, 'type', { min: 0, max: 99 }) ?? 0;
+        // Yuki: EmailHome for persons (Type=0), EmailWork for companies.
+        const emailField = contactType === 0 ? 'EmailHome' : 'EmailWork';
         xml = buildXmlFragment(
           'Contact',
           {
             ID: optionalString(args, 'id', { max: 64 }) ?? '',
-            Type: optionalInt(args, 'type', { min: 0, max: 99 }) ?? 0,
+            Type: contactType,
             Code: optionalString(args, 'code', { max: 64 }),
             FirstName: optionalString(args, 'first_name', { max: 200 }),
             MiddleName: optionalString(args, 'middle_name', { max: 200 }),
             LastName: optionalString(args, 'last_name', { max: 200 }),
             FullName: fullName || undefined,
-            EmailAddress: optionalString(args, 'email', { max: 320 }),
+            [emailField]: optionalString(args, 'email', { max: 320 }),
             VATNumber: optionalString(args, 'vat_number', { max: 64 }),
             BankAccount: optionalString(args, 'bank_account', { max: 64 }),
             AddressLine_1: optionalString(args, 'address_line_1', { max: 200 }),

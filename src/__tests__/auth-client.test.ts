@@ -77,7 +77,7 @@ describe('session cache + soap client', () => {
   it('re-authenticates when a call fails with an auth fault', async () => {
     useEnvCreds();
     let adminHits = 0;
-    mockYuki([
+    const yuki = mockYuki([
       routeSoap('Accounting', 'Authenticate', () => soapOk('Authenticate', FAKE_SESSION_ID)),
       routeSoap('Accounting', 'Administrations', () => {
         adminHits += 1;
@@ -86,12 +86,10 @@ describe('session cache + soap client', () => {
       }),
     ]);
 
-    // Seed cache
-    await yukiSoap(CREDS, { service: 'Accounting', operation: 'Administrations', params: {} }).catch(() => undefined);
-    // Force cached session then fail+retry path
     const result = await yukiSoap(CREDS, { service: 'Accounting', operation: 'Administrations', params: {} });
     expect(result).toBeTruthy();
-    expect(adminHits).toBeGreaterThanOrEqual(2);
+    expect(adminHits).toBe(2);
+    expect(yuki.calls.filter((c) => c.body?.includes('<Authenticate'))).toHaveLength(2);
   });
 
   it('redacts access key and session from SOAP fault errors', async () => {

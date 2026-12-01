@@ -181,25 +181,78 @@ function hostAllowed(req: IncomingMessage, allowed: ReadonlySet<string> | null):
   const host = (req.headers.host ?? '').trim().toLowerCase();
   if (!host) return false;
   if (allowed.has(host)) return true;
-  const withoutPort = host.replace(/^\[([^\]]+)\](:\d+)?$/, '$1').replace(/:\d+$/, '');
+  // Bracketed IPv6 ([::1]:8080) keeps its colons; only strip a port from other forms.
+  const bracketed = /^\[([^\]]+)\](?::\d+)?$/.exec(host);
+  const withoutPort = bracketed ? bracketed[1] : host.replace(/:\d+$/, '');
   return allowed.has(withoutPort);
+}
+
+const LOOPBACK_ORIGIN_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * DNS-rebinding guard: browsers always send Origin, gateway clients do not.
+ * A present Origin must be loopback or listed in MCP_ALLOWED_HOSTS.
+ */
+function originAllowed(req: IncomingMessage, allowed: ReadonlySet<string> | null): boolean {
+  const origin = headerValue(req.headers.origin);
+  if (origin === undefined) return true;
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+  const hostname = url.hostname.toLowerCase();
+  if (LOOPBACK_ORIGIN_HOSTS.has(hostname)) return true;
+  if (!allowed) return false;
+  return allowed.has(url.host.toLowerCase()) || allowed.has(hostname.replace(/^\[(.*)\]$/, '$1'));
 }
 
 class BodyTooLargeError extends Error {}
 
-async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+/**
+ * Reads the body without destroying the request on overflow, so the 413
+ * response can still be written on the same socket.
+ */
+function readJsonBody(req: IncomingMessage): Promise<unknown> {
   const declared = Number.parseInt(req.headers['content-length'] ?? '', 10);
-  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) throw new BodyTooLargeError();
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    const buf = chunk as Buffer;
-    size += buf.length;
-    if (size > MAX_BODY_BYTES) throw new BodyTooLargeError();
-    chunks.push(buf);
-  }
-  const text = Buffer.concat(chunks).toString('utf8');
-  return text ? JSON.parse(text) : undefined;
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return Promise.reject(new BodyTooLargeError());
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const cleanup = () => {
+      req.off('data', onData);
+      req.off('end', onEnd);
+      req.off('error', onError);
+    };
+    const onData = (buf: Buffer) => {
+      size += buf.length;
+      if (size > MAX_BODY_BYTES) {
+        cleanup();
+        req.pause();
+        reject(new BodyTooLargeError());
+        return;
+      }
+      chunks.push(buf);
+    };
+    const onEnd = () => {
+      cleanup();
+      try {
+        const text = Buffer.concat(chunks).toString('utf8');
+        resolve(text ? JSON.parse(text) : undefined);
+      } catch (err) {
+        reject(err);
+      }
+    };
+    const onError = (err: Error) => {
+      cleanup();
+      reject(err);
+    };
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
+  });
 }
 
 function gatewayCredentials(req: IncomingMessage): { creds?: YukiCredentials; status?: number; error?: string } {
@@ -260,6 +313,10 @@ export async function startHttpServer(config: HttpConfig = resolveHttpConfig()):
       sendJson(res, 404, { error: 'Not found', endpoints: ['/mcp', '/health'] });
       return;
     }
+    if (!originAllowed(req, config.allowedHosts)) {
+      sendJson(res, 403, { error: 'Forbidden: Origin is not loopback or in MCP_ALLOWED_HOSTS.' });
+      return;
+    }
     if (!hostAllowed(req, config.allowedHosts)) {
       sendJson(res, 403, { error: 'Forbidden: Host header is not in MCP_ALLOWED_HOSTS.' });
       return;
@@ -285,8 +342,9 @@ export async function startHttpServer(config: HttpConfig = resolveHttpConfig()):
       body = await readJsonBody(req);
     } catch (err) {
       if (err instanceof BodyTooLargeError) {
+        // Node closes the socket once this response has flushed.
+        res.setHeader('Connection', 'close');
         sendJson(res, 413, { error: `Request body exceeds ${MAX_BODY_BYTES} bytes.` });
-        req.destroy();
       } else {
         sendJson(res, 400, { jsonrpc: '2.0', error: { code: -32700, message: 'Parse error' }, id: null });
       }

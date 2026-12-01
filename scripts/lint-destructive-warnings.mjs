@@ -55,6 +55,66 @@ function* walk(dir) {
   }
 }
 
+/**
+ * Scans TS source once, skipping strings and comments. Returns each `{`'s
+ * matching `}` and, for every offset, the innermost enclosing `{`.
+ */
+function scanBraces(src) {
+  const close = new Map();
+  const enclosing = new Int32Array(src.length).fill(-1);
+  const stack = [];
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    enclosing[i] = stack.length ? stack[stack.length - 1] : -1;
+    if (ch === '/' && src[i + 1] === '/') {
+      const nl = src.indexOf('\n', i);
+      const end = nl < 0 ? src.length : nl;
+      for (let j = i; j < end; j++) enclosing[j] = enclosing[i];
+      i = end;
+      continue;
+    }
+    if (ch === '/' && src[i + 1] === '*') {
+      const endC = src.indexOf('*/', i + 2);
+      const end = endC < 0 ? src.length : endC + 2;
+      for (let j = i; j < end; j++) enclosing[j] = enclosing[i];
+      i = end;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      let j = i + 1;
+      while (j < src.length && src[j] !== ch) j += src[j] === '\\' ? 2 : 1;
+      for (let k = i; k <= j && k < src.length; k++) enclosing[k] = enclosing[i];
+      i = j + 1;
+      continue;
+    }
+    if (ch === '{') stack.push(i);
+    else if (ch === '}') {
+      const open = stack.pop();
+      if (open !== undefined) close.set(open, i);
+    }
+    i++;
+  }
+  return { close, enclosing };
+}
+
+/** Top-level property value text (`key: <value>`) inside the object spanning [open, end]. */
+function topLevelProp(src, scan, open, end, key) {
+  const re = new RegExp(`\\b${key}\\s*:`, 'g');
+  re.lastIndex = open + 1;
+  let m;
+  while ((m = re.exec(src)) !== null && m.index < end) {
+    if (scan.enclosing[m.index] !== open) continue;
+    let j = m.index + m[0].length;
+    while (j < end) {
+      if ((src[j] === ',' || src[j] === '}') && scan.enclosing[j] === open) break;
+      j++;
+    }
+    return src.slice(m.index + m[0].length, j);
+  }
+  return undefined;
+}
+
 const roots = process.argv.slice(2);
 if (roots.length === 0) roots.push('.');
 
@@ -63,6 +123,7 @@ let violations = 0;
 for (const root of roots) {
   for (const file of walk(resolve(root))) {
     const src = readFileSync(file, 'utf8');
+    const scan = scanBraces(src);
     const nameRegex = /name:\s*['"]([a-zA-Z0-9_]+)['"]/g;
     let match;
     while ((match = nameRegex.exec(src)) !== null) {
@@ -72,10 +133,14 @@ for (const root of roots) {
       if (SKIP_PATTERNS.some((p) => p.test(lower))) continue;
       if (!DESTRUCTIVE_VERBS.some((v) => lower.includes(v))) continue;
 
-      const window = src.slice(match.index, match.index + 1200);
-      const hasWarningPrefix = /⚠\s*(DESTRUCTIVE|HIGH-IMPACT)/.test(window);
+      // Only the matched tool's own top-level description / annotations count.
+      const open = scan.enclosing[match.index];
+      const end = open >= 0 ? scan.close.get(open) ?? src.length : src.length;
+      const description = open >= 0 ? topLevelProp(src, scan, open, end, 'description') ?? '' : '';
+      const annotations = open >= 0 ? topLevelProp(src, scan, open, end, 'annotations') ?? '' : '';
+      const hasWarningPrefix = /^\s*['"`]\s*⚠\s*(DESTRUCTIVE|HIGH-IMPACT)/.test(description);
       const hasDestructiveHint =
-        /destructiveHint\s*:\s*true/.test(window) || /annotations:\s*(ADMIN|WRITE_DESTRUCTIVE)\b/.test(window);
+        /destructiveHint\s*:\s*true/.test(annotations) || /^\s*(ADMIN|WRITE_DESTRUCTIVE)\b/.test(annotations);
 
       if (!hasWarningPrefix || !hasDestructiveHint) {
         violations++;

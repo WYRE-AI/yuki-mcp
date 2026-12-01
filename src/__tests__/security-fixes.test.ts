@@ -338,6 +338,9 @@ describe('C5 S2S / isolation / redirects / byte cap', () => {
       'x-yuki-administration-id': FAKE_ADMIN_ID,
       'x-yuki-region': 'nl',
     };
+    // Freeze Date so the verifier's clock cannot tick past `now` mid-test.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date());
     try {
       const now = Math.floor(Date.now() / 1000);
       // C5a: wrong secret with a fresh timestamp (isolates HMAC, not skew).
@@ -365,6 +368,7 @@ describe('C5 S2S / isolation / redirects / byte cap', () => {
       });
       expect(future.status).toBe(401);
     } finally {
+      vi.useRealTimers();
       server.close();
     }
   });

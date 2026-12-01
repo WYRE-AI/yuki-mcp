@@ -141,8 +141,15 @@ async function postSoap(
     if (!res.ok) {
       const secrets = credentialSecrets(creds, getCachedSession(creds));
       const detail = text ? ` ${truncate(redactText(text, secrets), 800)}` : '';
+      // A stale cached session surfaces as an auth failure; let yukiSoap
+      // re-authenticate once. Never retry Authenticate itself (bad key).
+      const authError = (message: string) => {
+        const authErr = new YukiAuthError(message);
+        (authErr as Error & { reauth?: boolean }).reauth = operation !== 'Authenticate';
+        return authErr;
+      };
       if (res.status === 401 || res.status === 403) {
-        throw new YukiAuthError(`Yuki rejected ${where} (HTTP ${res.status}).${detail}`);
+        throw authError(`Yuki rejected ${where} (HTTP ${res.status}).${detail}`);
       }
       // SOAP faults often arrive as HTTP 500 with a Fault body — try to parse.
       try {
@@ -151,8 +158,8 @@ async function postSoap(
       } catch (faultErr) {
         if (faultErr instanceof Error && (faultErr as Error & { soapFault?: boolean }).soapFault) {
           const msg = redactText(faultErr.message, secrets);
-          if (isAuthFault(msg)) throw new YukiAuthError(`Yuki auth failed for ${where}: ${msg}`);
-          throw new YukiApiError(`Yuki ${where} SOAP fault: ${msg}`, res.status);
+          if (isAuthFault(msg)) throw authError(`Yuki auth failed for ${where} (HTTP ${res.status}): ${msg}`);
+          throw new YukiApiError(`Yuki ${where} SOAP fault (HTTP ${res.status}): ${msg}`, res.status);
         }
       }
       throw new YukiApiError(`Yuki ${where} failed (HTTP ${res.status}).${detail}`, res.status);
@@ -204,6 +211,22 @@ async function ensureSession(creds: YukiCredentials, force = false): Promise<str
     invalidateSession(creds);
   }
   return authenticate(creds);
+}
+
+/**
+ * Re-selects creds.domainId on a freshly authenticated session. Talks to
+ * postSoap directly (not yukiSoap) so a fault here cannot trigger another
+ * re-authentication loop.
+ */
+async function selectDomainOnSession(creds: YukiCredentials, sessionId: string, service: YukiService): Promise<void> {
+  const envelope = buildSoapEnvelope('SetCurrentDomain', { sessionID: sessionId, domainID: creds.domainId });
+  const text = await postSoap(creds, service, 'SetCurrentDomain', envelope);
+  try {
+    extractSoapResult(parseXml(text), 'SetCurrentDomain');
+  } catch (err) {
+    const secrets = credentialSecrets(creds, sessionId);
+    throw new YukiApiError(`Yuki ${service}.SetCurrentDomain failed: ${redactText((err as Error).message, secrets)}`);
+  }
 }
 
 /**
@@ -272,6 +295,9 @@ export async function yukiSoap(creds: YukiCredentials, opts: SoapCallOptions): P
   } catch (err) {
     if (err instanceof YukiAuthError && (err as Error & { reauth?: boolean }).reauth) {
       sessionId = await ensureSession(creds, true);
+      if (creds.domainId && opts.operation !== 'SetCurrentDomain') {
+        await selectDomainOnSession(creds, sessionId, opts.service === 'Archive' ? 'Archive' : 'Contact');
+      }
       return runOnce(sessionId);
     }
     throw err;

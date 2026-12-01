@@ -78,7 +78,12 @@ export function buildXmlFragment(
       return ` ${k}="${escapeXml(v)}"`;
     })
     .join('');
-  const children = Object.entries(fields)
+  return `<${rootName}${attrStr}>${buildXmlChildren(fields)}</${rootName}>`;
+}
+
+/** Builds sibling elements (no root) from a plain object; every text value is escaped. */
+export function buildXmlChildren(fields: Record<string, string | number | boolean | undefined | null>): string {
+  return Object.entries(fields)
     .filter(([, v]) => v !== undefined && v !== null)
     .map(([k, v]) => {
       if (!/^[A-Za-z_][\w.-]*$/.test(k)) throw new Error(`Invalid XML element "${k}".`);
@@ -87,7 +92,6 @@ export function buildXmlFragment(
       return `<${k}>${escapeXml(String(v))}</${k}>`;
     })
     .join('');
-  return `<${rootName}${attrStr}>${children}</${rootName}>`;
 }
 
 const parser = new XMLParser({
@@ -107,7 +111,9 @@ export function parseXml(text: string): unknown {
   if (/<!DOCTYPE/i.test(text) || /<!ENTITY/i.test(text)) {
     throw new Error('XML with DOCTYPE or ENTITY declarations is not allowed.');
   }
-  return parser.parse(text);
+  // processEntities is off (no expansion); decode the predefined/numeric
+  // references once so values round-trip without double-escaping.
+  return decodeEntitiesInTree(parser.parse(text));
 }
 
 const builder = new XMLBuilder({
