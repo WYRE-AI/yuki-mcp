@@ -206,13 +206,18 @@ async function authenticate(creds: YukiCredentials, publish = true): Promise<str
   return sessionId;
 }
 
-/** In-flight re-authentications (keyed by credential identity) not yet published to the cache. */
+/** In-flight logins / re-authentications (keyed by credential identity), shared by concurrent callers. */
 const pendingReauth = new Map<string, Promise<string>>();
 
-async function ensureSession(creds: YukiCredentials): Promise<string> {
-  const pending = pendingReauth.get(credentialIdentity(creds));
+function ensureSession(creds: YukiCredentials): Promise<string> {
+  const id = credentialIdentity(creds);
+  const pending = pendingReauth.get(id);
   if (pending) return pending;
-  return getCachedSession(creds) ?? authenticate(creds);
+  const cached = getCachedSession(creds);
+  if (cached) return Promise.resolve(cached);
+  const run = authenticate(creds).finally(() => pendingReauth.delete(id));
+  pendingReauth.set(id, run);
+  return run;
 }
 
 /**
