@@ -1,0 +1,27 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+# Thin caller for the canonical reusable release pipeline (build ->
+# semantic-release -> Docker -> MCP Registry -> security). On pull_request
+# only its unconditional verify job runs; publishing is push-to-main only.
+jobs:
+  release:
+    permissions:
+      actions: read
+      contents: write
+      issues: write
+      pull-requests: write
+      packages: write
+      id-token: write
+      security-events: write
+    uses: WYRE-AI/reusable-workflows/.github/workflows/mcp-server-release.yml@508ef4ddcd19285d108423a27f44078a15451575
+    with:
+      server-name: yuki-mcp
+      image-name: ghcr.io/wyre-ai/yuki-mcp
+      fail-on-severity: HIGH,CRITICAL
+    secrets: inherit

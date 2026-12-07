@@ -1,0 +1,78 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.WYRE-AI/yuki-mcp",
+  "title": "Yuki / Nmbrs Accounting",
+  "description": "MCP server for the Yuki (Nmbrs Accounting) SOAP API, NL and BE.",
+  "repository": {
+    "url": "https://github.com/WYRE-AI/yuki-mcp",
+    "source": "github"
+  },
+  "version": "0.0.0",
+  "websiteUrl": "https://github.com/WYRE-AI/yuki-mcp",
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/wyre-ai/yuki-mcp:0.0.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "YUKI_ACCESS_KEY",
+          "description": "Yuki web-service access key from Settings > Web services.",
+          "isRequired": true,
+          "isSecret": true,
+          "format": "string"
+        },
+        {
+          "name": "YUKI_ADMINISTRATION_ID",
+          "description": "Yuki administration (company) GUID.",
+          "isRequired": true,
+          "isSecret": false,
+          "format": "string"
+        },
+        {
+          "name": "YUKI_REGION",
+          "description": "Region host: nl (default) or be.",
+          "isRequired": false,
+          "default": "nl",
+          "format": "string"
+        },
+        {
+          "name": "YUKI_DOMAIN_ID",
+          "description": "Optional domain GUID for portal/domain-level keys.",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "YUKI_TOOL_TIERS",
+          "description": "Comma-separated tool tiers: read, write, admin. Default read,write. admin must be listed explicitly. X-Conduit-Tool-Tiers can only narrow this set.",
+          "isRequired": false,
+          "default": "read,write",
+          "format": "string"
+        },
+        {
+          "name": "MCP_TRANSPORT",
+          "description": "Set to 'stdio' for local CLI use; the image defaults to 'http' for gateway hosting.",
+          "isRequired": false,
+          "default": "stdio",
+          "format": "string"
+        },
+        {
+          "name": "AUTH_MODE",
+          "description": "Credential source: 'env' reads YUKI_* locally; 'gateway' expects X-Yuki-* headers from the WYRE MCP Gateway.",
+          "isRequired": false,
+          "default": "env",
+          "format": "string"
+        },
+        {
+          "name": "LOG_LEVEL",
+          "description": "Log verbosity: debug, info, warn, error",
+          "isRequired": false,
+          "default": "info",
+          "format": "string"
+        }
+      ]
+    }
+  ]
+}
