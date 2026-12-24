@@ -54,16 +54,18 @@
         {
           "name": "MCP_TRANSPORT",
           "description": "Set to 'stdio' for local CLI use; the image defaults to 'http' for gateway hosting.",
-          "isRequired": false,
+          "isRequired": true,
           "default": "stdio",
-          "format": "string"
+          "format": "string",
+          "value": "stdio"
         },
         {
           "name": "AUTH_MODE",
           "description": "Credential source: 'env' reads YUKI_* locally; 'gateway' expects X-Yuki-* headers from the WYRE MCP Gateway.",
-          "isRequired": false,
+          "isRequired": true,
           "default": "env",
-          "format": "string"
+          "format": "string",
+          "value": "env"
         },
         {
           "name": "LOG_LEVEL",
